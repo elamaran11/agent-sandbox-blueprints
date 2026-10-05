@@ -1,4 +1,4 @@
-# Dark Factory substrate diagrams (Kata, Lambda MicroVM, Nitro Sandbox)
+# Dark Factory substrate diagrams (Kata, Lambda MicroVM, Nitro Sandbox, AgentCore Runtime)
 
 Visual companion to [`SUBSTRATES.md`](./SUBSTRATES.md). All diagrams are
 Mermaid (render on GitHub).
@@ -16,15 +16,19 @@ flowchart TD
     SENSOR -->|"dark-factory<br/>(issue-labeled-kata)"| DFRUN["df-run<br/>(certified Kata)"]
     SENSOR -->|"darkfactory-lambda<br/>(issue-labeled-lambda)"| DFRUNL["df-run-lambda<br/>(MicroVM-native)"]
     SENSOR -->|"darkfactory-nitro<br/>(issue-labeled-nitro)"| DFRUNN["df-run-nitro<br/>(Nitro Sandbox)"]
+    SENSOR -->|"darkfactory-agentcore<br/>(issue-labeled-agentcore)"| DFRUNA["df-run-agentcore<br/>(runtime session)"]
     DFRUN --> KCLAIM["claim-sandbox<br/>(warm Kata pod)"] --> KCODE["drive-coder"]
     DFRUNN --> NCLAIM["claim-sandbox<br/>(Nitro microVM)"] --> NCODE["drive-coder"]
     DFRUNL --> PROV["provision-microvm<br/>(create Microvm CR + POST /run)"] --> LCODE["drive-coder"]
+    DFRUNA --> INV["invoke-agentcore<br/>(new runtime session)"] --> ACODE["await-coder<br/>(GitHub PR)"]
+    ACODE --> STOP["stop-agentcore-session"]
     LCODE --> SUSP["suspend-microvm<br/>(scale-to-zero)"]
     KCODE --> GATES["holdout · detect→deploy-test<br/>devops-gate · security-agent"]
     NCODE --> GATES
     SUSP --> GATES
+    STOP --> GATES
     GATES --> STATUS["status (consolidated verdict)"]
-    STATUS --> EXIT["onExit: Kata and Nitro delete the claim ·<br/>Lambda KEEPS suspended VM"]
+    STATUS --> EXIT["onExit: Kata and Nitro delete the claim ·<br/>Lambda KEEPS suspended VM ·<br/>AgentCore stops session"]
 ```
 
 The Kata graph has **zero MicroVM nodes**. `suspend-microvm` is explicit and lives only in
@@ -102,6 +106,28 @@ flowchart LR
 
 ---
 
+## 3b. AgentCore Runtime substrate — disposable sessions
+
+```mermaid
+flowchart LR
+    KRO["agentcore/ KRO AgentCoreSandbox"] --> ACK["ACK AgentRuntime + execution role"]
+    INV["df-run-agentcore invoke-agentcore"] -->|"workflow UID session"| ACK
+    ACK --> HOST["AgentCore microVM host<br/>/ping and /invocations"]
+    HOST --> CODE["entrypoint.js"]
+    CODE -->|"models: direct, execution role"| BED["Bedrock"]
+    CODE -->|"branch and feedback"| GH["GitHub → PR"]
+    GH --> GATES["shared review gates"]
+    INV --> STOP["stop-agentcore-session<br/>after coder + onExit"]
+    STOP --> ACK
+```
+
+The host reports `HealthyBusy` while the coder runs. A new round starts a new
+session; GitHub holds the branch and feedback. `PUBLIC` is the default network
+mode; `VPC` uses private subnets and the Terraform egress security group. V2
+restores an idle snapshot for each session. This path is not yet live-verified.
+
+---
+
 ## 4. Lambda suspend / resume (workflow-driven; warm resume + recreate-fallback)
 
 ```mermaid
@@ -148,7 +174,7 @@ flowchart TD
 ```
 
 The loop is identical on every substrate; `df-iterate` reads the originating issue's label to
-route the fix round back to the **same** substrate (Kata pool, Nitro pool or Lambda pool).
+route the fix round back to the **same** substrate (Kata pool, Nitro pool, Lambda MicroVM or AgentCore Runtime).
 
 ---
 
@@ -161,3 +187,5 @@ route the fix round back to the **same** substrate (Kata pool, Nitro pool or Lam
 - **Workspace:** Kata → mounted volume; Nitro → emptyDir inside the guest overlay; Lambda → `/tmp/workspace` (read-only rootfs).
 - **Logs:** Kata and Nitro → `kubectl logs`; Lambda → `/logs` endpoint (+ build logs in CloudWatch).
 - **Teardown:** Kata and Nitro → release claim; Lambda → delete `Microvm` CR → TerminateMicrovm.
+- **AgentCore:** no warm pool or suspended workspace; each round invokes and stops
+  a fresh session, with CloudWatch runtime logs and Bedrock-direct inference.

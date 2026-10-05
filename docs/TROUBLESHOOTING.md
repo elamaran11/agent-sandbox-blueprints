@@ -54,6 +54,16 @@ Symptom → cause → fix, for the failures that actually happen. Ordered by lay
 | DNS lookups time out under load | The guest is capped at 100 DNS packets per second | Fewer parallel lookups; the cap has no override |
 | Guest and node report the same kernel | Today's Auto Mode AMI runs the same kernel in both | Check `/sys/class/dmi/id/product_name` (`m7i.enclave` or `m8i.enclave`) and `nproc` instead |
 
+## AgentCore Runtime
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| ACK `AgentRuntime` stays `ACK.Recoverable` on `iam:GetRole` | Managed ACK `iam` does not allow the AgentCore execution/controller/invoker role name | Check `infrastructure/terraform/capabilities.tf` AgentCore role patterns and `iam:PassRole` grants; apply the Terraform change before retrying ACK |
+| `invoke-agent-runtime` returns 409 | A coder is already running in that session; the host permits one coder per session | Check the old workflow/session, stop it if its result is ambiguous, then invoke with a **new** workflow UID/session ID |
+| V2 runtime never reaches `READY` | Container did not answer `GET /ping` within 120 seconds, or snapshot preparation failed | Inspect `/aws/bedrock-agentcore/runtimes/` in CloudWatch; confirm the arm64 host binds `0.0.0.0:8080` and answers `Healthy` at startup |
+| `update-agent-runtime` returns `ConflictException` | A prior create/update/delete is still in progress | Poll `aws bedrock-agentcore-control get-agent-runtime --agent-runtime-id <id> --query status`; retry only in a terminal state (`READY` or a `*FAILED` status), and investigate failure before retrying |
+| VPC mode reaches `CREATE_FAILED` | Chosen private subnets are in AZs unsupported by AgentCore Runtime | Choose AgentCore-supported AZs for `private_subnet_ids`; check Terraform's `agentcore_security_group_id` and re-run `AGENTCORE_NETWORK_MODE=VPC task agentcore` |
+
 ## Pipeline
 
 | Symptom | Cause | Fix |
