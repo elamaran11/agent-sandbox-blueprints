@@ -24,4 +24,5 @@ infrastructure/gitops/values.yaml
 examples/dark-factory-kata/values.yaml
 examples/dark-factory-lambda/values.yaml
 examples/dark-factory-nitro/values.yaml
+examples/dark-factory-agentcore/values.yaml
 tfplan
