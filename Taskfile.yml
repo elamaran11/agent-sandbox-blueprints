@@ -4,9 +4,11 @@
 #   task kata        add the Kata micro-VM substrate
 #   task lambda      add the AWS Lambda MicroVM substrate
 #   task nitro       add the Nitro Sandbox substrate (EKS Pod Isolation, preview)
+#   task agentcore   add the AgentCore Runtime substrate (after task agentcore-image)
 #   task demo-kata   run the Dark Factory on Kata
 #   task demo-lambda run the Dark Factory on Lambda MicroVM
 #   task demo-nitro  run the Dark Factory on Nitro Sandbox
+#   task demo-agentcore run the Dark Factory on AgentCore Runtime
 #   task down        destroy everything
 #
 # Every task is idempotent and prints what it is about to do. Nothing here
@@ -78,7 +80,7 @@ tasks:
       - task: tf:apply
       - task: kubeconfig
       - task: gitops:bootstrap
-      - 'echo "✓ platform ready, next run: task kata, task lambda and/or task nitro"'
+      - 'echo "✓ platform ready, next run: task kata, task lambda, task nitro and/or task agentcore"'
 
   tf:init:
     desc: terraform init
@@ -212,6 +214,80 @@ tasks:
         fi
         echo "✓ Auto Mode node role: $ROLE"
 
+  agentcore:
+    desc: Add AgentCore Runtime (publish a digest-pinned arm64 image first)
+    cmds:
+      - task: apply-bootstrap
+        vars: { DIR: agentcore/bootstrap }
+      - task: agentcore-v2
+      - echo "✓ AgentCore Runtime substrate applied and platform version verified"
+
+  agentcore-image:
+    desc: Build and push the arm64 AgentCore host image to the coder MicroVM ECR repo
+    cmds:
+      - |
+        set -euo pipefail
+        ECR_JSON="$(terraform -chdir={{.TF_DIR}} output -json coder_ecr_urls)"
+        REPO="$(printf '%s' "$ECR_JSON" | python3 -c 'import json,sys;print(json.load(sys.stdin).get("coder_microvm", ""))')"
+        [ -n "$REPO" ] || { echo 'ERROR: no arm64 coder ECR repo; enable create_coder_ecr_repos and run task tf:apply' >&2; exit 1; }
+        TAG='{{.IMAGE_TAG | default "latest"}}'
+        REVISION='{{.AGENTCORE_IMAGE_REVISION | default "r1"}}'
+        echo "Publishing arm64 AgentCore host from $REPO:$TAG (revision $REVISION)"
+        URI="$(REGION='{{.REGION}}' IMAGE_NAME="$REPO" CODER_IMAGE="$REPO:$TAG" bash agentcore/image/publish.sh "$REVISION" | tail -n 1)"
+        echo "Digest-pinned image: $URI"
+        echo "Next: AGENTCORE_IMAGE=$URI task agentcore"
+
+  agentcore-v2:
+    desc: Set the ACK-created AgentCore runtime to V2 (idempotent)
+    cmds:
+      # ACK 1.15.1 pins an SDK without platformVersion. It omits the field on
+      # subsequent updates, so the API preserves V2. Remove this imperative step
+      # when ACK exposes AgentRuntime.spec.platformVersion after its SDK bump.
+      - |
+        set -euo pipefail
+        SANDBOX='coder' # agentcore/values.yaml: agentcore.sandbox.name
+        NS='agent-sandbox-system'
+        WANT='{{.AGENTCORE_PLATFORM_VERSION | default "V2"}}'
+        echo "Waiting for AgentCoreSandbox $NS/$SANDBOX and its runtime ID"
+        ID=''
+        for i in $(seq 1 120); do
+          ID="$(kubectl get agentcoresandbox "$SANDBOX" -n "$NS" -o jsonpath='{.status.runtimeID}' 2>/dev/null || true)"
+          ST="$(kubectl get agentcoresandbox "$SANDBOX" -n "$NS" -o jsonpath='{.status.runtimeStatus}' 2>/dev/null || true)"
+          if [ "$ST" = READY ] && [ -n "$ID" ]; then break; fi
+          case "$ST" in *FAILED*) echo "ERROR: sandbox runtime status $ST" >&2; exit 1;; esac
+          sleep 5
+        done
+        [ "$ST" = READY ] && [ -n "$ID" ] || { echo "ERROR: sandbox did not reach READY in 10 minutes (status=${ST:-missing}, id=${ID:-missing})" >&2; exit 1; }
+        # KRO status can lag AWS after an update; read the service's actual state.
+        for i in $(seq 1 120); do
+          ST="$(aws bedrock-agentcore-control get-agent-runtime --agent-runtime-id "$ID" --query status --output text)"
+          [ "$ST" = READY ] && break
+          case "$ST" in *FAILED*) echo "ERROR: AgentCore runtime $ID status $ST" >&2; exit 1;; esac
+          sleep 5
+        done
+        [ "$ST" = READY ] || { echo "ERROR: AgentCore runtime $ID stayed $ST for 10 minutes" >&2; exit 1; }
+        CUR="$(aws bedrock-agentcore-control get-agent-runtime --agent-runtime-id "$ID" --query platformVersion --output text)"
+        if [ "$CUR" = "$WANT" ]; then echo "✓ AgentCore runtime $ID already on $WANT"; exit 0; fi
+        echo "Updating AgentCore runtime $ID from $CUR to $WANT (snapshot preparation can take minutes)"
+        RT="$(mktemp)"
+        trap 'rm -f "$RT"' EXIT
+        aws bedrock-agentcore-control get-agent-runtime --agent-runtime-id "$ID" \
+          --query '{agentRuntimeArtifact:agentRuntimeArtifact,roleArn:roleArn,networkConfiguration:networkConfiguration,protocolConfiguration:protocolConfiguration,lifecycleConfiguration:lifecycleConfiguration,environmentVariables:environmentVariables}' \
+          --output json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({k:v for k,v in d.items() if v is not None}))' > "$RT"
+        aws bedrock-agentcore-control update-agent-runtime --agent-runtime-id "$ID" \
+          --cli-input-json "file://$RT" --platform-version "$WANT"
+        for i in $(seq 1 120); do
+          ST="$(aws bedrock-agentcore-control get-agent-runtime --agent-runtime-id "$ID" --query status --output text)"
+          if [ "$ST" = READY ]; then
+            CUR="$(aws bedrock-agentcore-control get-agent-runtime --agent-runtime-id "$ID" --query platformVersion --output text)"
+            [ "$CUR" = "$WANT" ] || { echo "ERROR: runtime READY but platformVersion is $CUR, expected $WANT" >&2; exit 1; }
+            echo "✓ AgentCore runtime $ID READY on $WANT"; exit 0
+          fi
+          case "$ST" in *FAILED*) echo "ERROR: AgentCore runtime $ID status $ST" >&2; exit 1;; esac
+          sleep 5
+        done
+        echo "ERROR: AgentCore runtime $ID stayed $ST for 10 minutes" >&2; exit 1
+
   apply-bootstrap:
     internal: true
     # The bootstrap Applications carry placeholders instead of hardcoded values,
@@ -250,6 +326,26 @@ tasks:
           | python3 -c "import json,sys;print(json.load(sys.stdin).get('$ECR_KEY',''))")"
         export CODER_IMAGE_TAG='{{.IMAGE_TAG | default "latest"}}'
 
+        if [ '{{.DIR}}' = agentcore/bootstrap ]; then
+          export AGENTCORE_IMAGE_URI='{{.AGENTCORE_IMAGE | default ""}}'
+          [ -n "$AGENTCORE_IMAGE_URI" ] || { echo 'ERROR: set AGENTCORE_IMAGE=<digest-pinned-URI> (first run task agentcore-image)' >&2; exit 1; }
+          [[ "$AGENTCORE_IMAGE_URI" =~ @sha256:[a-f0-9]{64}$ ]] || { echo 'ERROR: AGENTCORE_IMAGE must be an ECR digest-pinned URI (@sha256:...)' >&2; exit 1; }
+          export AGENTCORE_NETWORK_MODE='{{.AGENTCORE_NETWORK_MODE | default "PUBLIC"}}'
+          export AGENTCORE_SUBNETS='[]' AGENTCORE_SECURITY_GROUPS='[]'
+          case "$AGENTCORE_NETWORK_MODE" in
+            PUBLIC) ;;
+            VPC)
+              SUBNET_JSON="$(terraform output -json private_subnet_ids)"
+              SG="$(terraform output -raw agentcore_security_group_id)"
+              [ -n "$SG" ] && [ "$SG" != null ] && [ "$SG" != None ] || { echo 'ERROR: no AgentCore security group; set enable_agentcore_vpc=true and run task tf:apply' >&2; exit 1; }
+              export AGENTCORE_SUBNETS="$(printf '%s' "$SUBNET_JSON" | python3 -c 'import json,sys; a=json.load(sys.stdin); assert isinstance(a,list) and a, "no private subnets"; print(json.dumps(a))')"
+              export AGENTCORE_SECURITY_GROUPS="$(python3 -c 'import json,sys;print(json.dumps([sys.argv[1]]))' "$SG")"
+              ;;
+            *) echo 'ERROR: AGENTCORE_NETWORK_MODE must be PUBLIC or VPC' >&2; exit 1;;
+          esac
+          echo "  agentcore: $AGENTCORE_IMAGE_URI ($AGENTCORE_NETWORK_MODE)"
+        fi
+
         echo "  cluster:  $DESTINATION_CLUSTER"
         echo "  nodeRole: $KARPENTER_NODE_ROLE"
         echo "  autoRole: ${AUTO_MODE_NODE_ROLE:-<none>}"
@@ -263,7 +359,7 @@ tasks:
           echo "           the image (see examples/dark-factory-kata/README.md)."
         fi
 
-        VARS='$DESTINATION_CLUSTER $KARPENTER_NODE_ROLE $AUTO_MODE_NODE_ROLE $GITOPS_REPO_URL $GITOPS_REVISION $CODER_IMAGE $CODER_IMAGE_TAG $ACCOUNT_ID'
+        VARS='$DESTINATION_CLUSTER $KARPENTER_NODE_ROLE $AUTO_MODE_NODE_ROLE $GITOPS_REPO_URL $GITOPS_REVISION $CODER_IMAGE $CODER_IMAGE_TAG $ACCOUNT_ID $AGENTCORE_IMAGE_URI $AGENTCORE_NETWORK_MODE $AGENTCORE_SUBNETS $AGENTCORE_SECURITY_GROUPS'
         for f in ../../{{.DIR}}/*.yaml; do
           envsubst "$VARS" < "$f" | kubectl apply -f -
         done
@@ -286,6 +382,12 @@ tasks:
     cmds:
       - task: demo
         vars: { EXAMPLE: dark-factory-nitro }
+
+  demo-agentcore:
+    desc: Deploy the Dark Factory pipeline on AgentCore Runtime
+    cmds:
+      - task: demo
+        vars: { EXAMPLE: dark-factory-agentcore }
 
   demo:
     internal: true
@@ -358,6 +460,11 @@ tasks:
         # while the sandbox is actually called <cluster> — a silent hang, not an error,
         # because it is polling for a resource that will never exist.
         add microvm.image.name "$CLUSTER"
+        if [ '{{.EXAMPLE}}' = dark-factory-agentcore ]; then
+          # The platform chart creates AgentCoreSandbox "coder", NOT "$CLUSTER".
+          # The example's committed placeholder must resolve to that exact name.
+          add agentcore.sandboxName coder
+        fi
 
         echo "  cluster=$CLUSTER account=$ACCOUNT bifrost=${BIFROST_IP:-none} tag=$TAG"
 
@@ -410,7 +517,7 @@ tasks:
         # And make sure the gitignored config files really are ignored.
         for f in infrastructure/terraform/terraform.tfvars infrastructure/gitops/values.yaml \
                  examples/dark-factory-kata/values.yaml examples/dark-factory-lambda/values.yaml \
-                 examples/dark-factory-nitro/values.yaml; do
+                 examples/dark-factory-nitro/values.yaml examples/dark-factory-agentcore/values.yaml; do
           if git ls-files --error-unmatch "$f" >/dev/null 2>&1; then
             echo "✗ $f is TRACKED but must be gitignored"; exit 1
           fi
@@ -488,7 +595,7 @@ tasks:
         #
         # --dry renders each command without executing it, which forces evaluation.
         fail=0
-        for t in up kata lambda nitro demo-kata demo-lambda demo-nitro status down lint; do
+        for t in up kata lambda nitro agentcore agentcore-image agentcore-v2 demo-kata demo-lambda demo-nitro demo-agentcore status down lint; do
           if out="$(task --dry "$t" 2>&1)"; then
             echo "✓ $t template evaluates"
           else
@@ -519,7 +626,7 @@ tasks:
         #
         # Re-package into a temp dir and compare against what is committed.
         fail=0
-        for ex in dark-factory-kata dark-factory-lambda dark-factory-nitro; do
+        for ex in dark-factory-kata dark-factory-lambda dark-factory-nitro dark-factory-agentcore; do
           tmp="$(mktemp -d)"
           helm package examples/_shared -d "$tmp" >/dev/null 2>&1
           fresh="$(find "$tmp" -name '*.tgz' | head -1)"
@@ -551,7 +658,7 @@ tasks:
       - |
         set -uo pipefail
         fail=0
-        for ex in dark-factory-kata dark-factory-lambda dark-factory-nitro; do
+        for ex in dark-factory-kata dark-factory-lambda dark-factory-nitro dark-factory-agentcore; do
           helm dependency update "examples/$ex" >/dev/null 2>&1
           N=$(helm template t "examples/$ex" -f "examples/$ex/defaults.yaml" 2>/dev/null | grep -c '^kind:' || true)
           if [ "$N" -lt 20 ]; then
@@ -565,6 +672,14 @@ tasks:
         for c in kata/runtimeclasses kata/nodepools lambda-microvm nitro-sandbox/runtimeclasses nitro-sandbox/nodepools; do
           if helm template t "$c" >/dev/null 2>&1; then echo "✓ $c renders"; else echo "✗ $c failed to render"; fail=1; fi
         done
+        if helm template t agentcore --set agentcore.enabled=true \
+             --set agentcore.accountId=123456789012 \
+             --set agentcore.podIdentity.clusterName=my-eks-cluster \
+             --set agentcore.image.uri=123456789012.dkr.ecr.us-west-2.amazonaws.com/coder@sha256:0000000000000000000000000000000000000000000000000000000000000000 >/dev/null 2>&1; then
+          echo "✓ agentcore renders with a digest-pinned image"
+        else
+          echo "✗ agentcore failed to render"; fail=1
+        fi
         if helm template t kata/sandbox-templates \
              --set coderTemplate.image=example.dkr.ecr.us-west-2.amazonaws.com/x:1 >/dev/null 2>&1; then
           echo "✓ kata/sandbox-templates renders"
@@ -595,6 +710,12 @@ tasks:
         else
           echo "✗ nitro-sandbox/sandbox-templates committed a concrete coder image"; fail=1
         fi
+        if grep -q 'uri: SET-BY-TASK-AGENTCORE-IMAGE' agentcore/values.yaml && \
+           grep -q 'sandboxName: SET-BY-TASK-AGENTCORE' examples/dark-factory-agentcore/defaults.yaml; then
+          echo "✓ agentcore image and example sandbox name are placeholders"
+        else
+          echo "✗ agentcore image or sandbox name is not a placeholder"; fail=1
+        fi
         exit $fail
 
   # ── Teardown ────────────────────────────────────────────────────────────────
@@ -612,6 +733,9 @@ tasks:
       # instead of leaking them when the cluster goes away.
       - kubectl delete sandboxclaims --all -A --ignore-not-found --timeout=180s || true
       - kubectl delete microvms.lambdamicrovms.services.k8s.aws --all -A --ignore-not-found --timeout=300s || true
+      # AgentCore sessions expire on idle/maxLifetime; the runtime belongs to the
+      # ArgoCD app. Delete instances before the cluster so ACK can remove runtime/role.
+      - kubectl delete agentcoresandboxes.kro.run --all -A --ignore-not-found --timeout=300s || true
 
   tf:destroy:
     desc: terraform destroy
