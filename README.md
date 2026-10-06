@@ -33,7 +33,7 @@ experience:
 | **Kata micro-VM** | Hardware-isolated pods on nested-virt EKS nodes — your own kernel per sandbox, three hypervisors (Cloud Hypervisor, QEMU, Firecracker) | Production-ready today; long-lived workspaces; GPU (via QEMU) |
 | **AWS Lambda MicroVM** | Serverless Firecracker VMs provisioned on demand, suspended while idle, terminated at merge | Bursty agent work; scale-to-zero economics; no node pool to operate |
 | **Nitro Sandbox** | EKS Pod Isolation: every sandbox pod boots its own microVM on a Nitro-isolated slice of an Auto Mode node, selected with one RuntimeClass | Kata's `kubectl`-native workflow without nested virtualization or a runtime to install |
-| **Amazon Bedrock AgentCore Runtime** | Managed microVM compute with disposable sessions; ACK/KRO create the runtime and V2 restores an idle snapshot per session | Separate coding rounds without a retained workspace; direct Bedrock inference (not yet live-verified here) |
+| **Amazon Bedrock AgentCore Runtime** | Managed microVM compute with disposable sessions; ACK/KRO create the runtime and V2 restores an idle snapshot per session | Separate coding rounds without a retained workspace; direct Bedrock inference ([verified scope](docs/SUBSTRATES.md)) |
 
 Pick one, or run them side by side. **The pipeline, review gates, and UX are identical.** The only
 difference is a label on the GitHub issue.
@@ -106,7 +106,6 @@ examples/
   dark-factory-lambda/  Run the pattern on Lambda MicroVM
   dark-factory-nitro/   Run the pattern on Nitro Sandbox
   dark-factory-agentcore/            Run the pattern on AgentCore Runtime
-  dark-factory-agentcore-instances/  ACRI placeholder (not deployable)
 docs/               Architecture, substrate comparison, diagrams, prerequisites, troubleshooting
 ```
 
@@ -178,7 +177,7 @@ task down        # destroys everything, including the sandboxes and node pools
 | **Provisioning** | Pre-warmed pool for env-less claims; the coder's env-injecting claim cold-starts ([ROADMAP #9](docs/ROADMAP.md#9-a-claim-that-injects-env-never-uses-the-warm-pool)) | On-demand, ~90 s cold start | Seconds on a node that holds the image; 27 s for the first 1 GB coder on a node; ~45 s with a small image when Auto Mode adds a node | Runtime created once; V2 snapshot restores for each new session (not benchmarked here) |
 | **Scale to zero** | Node pool consolidates when idle | **VM suspends between rounds** | Empty nodes go after 10 min (`targetIdle: 1` keeps one warm) | Coder session stops each round; runtime remains provisioned |
 | **Persistent workspace** | ✅ Volume-backed | ❌ Read-only rootfs (`/tmp` only) | ✅ Volume-backed `Sandbox` (Auto Mode EBS); the Dark Factory coder uses an ephemeral overlay | ❌ Fresh `/tmp` workspace each round; GitHub holds state |
-| **GPU** | ✅ via `kata-qemu` (VFIO) | ❌ | Not covered here | ❌ In this microVM variant; [ACRI](examples/dark-factory-agentcore-instances/README.md) is a blocked placeholder |
+| **GPU** | ✅ via `kata-qemu` (VFIO) | ❌ | Not covered here | ❌ In this microVM variant; ACRI is [blocked by the ACK SDK model](docs/ROADMAP.md) |
 | **Maturity** | Production-ready | Preview / pre-GA | Private preview | Not yet live-verified in this blueprint |
 
 Full comparison, benchmark timings, and the VMM capability matrix:
