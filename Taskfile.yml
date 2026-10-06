@@ -23,7 +23,7 @@ vars:
   REGION: '{{.REGION | default "us-west-2"}}'
   # The AgentCoreSandbox instance the agentcore chart creates (agentcore/values.yaml
   # agentcore.sandbox.name) and its namespace. agentcore-v2 and demo-agentcore both
-  # look it up by this name, so it lives in ONE place.
+  # and the bootstrap look it up by this name, so it lives in ONE place.
   AGENTCORE_SANDBOX: coder
   AGENTCORE_NAMESPACE: agent-sandbox-system
 
@@ -250,51 +250,38 @@ tasks:
       # when ACK exposes AgentRuntime.spec.platformVersion after its SDK bump.
       - |
         set -euo pipefail
-        SANDBOX='{{.AGENTCORE_SANDBOX}}'
-        NS='{{.AGENTCORE_NAMESPACE}}'
+        export AGENTCORE_NETWORK_MODE='{{.AGENTCORE_NETWORK_MODE | default "PUBLIC"}}'
+        source agentcore/network.sh
         WANT='{{.AGENTCORE_PLATFORM_VERSION | default "V2"}}'
-        echo "Waiting for AgentCoreSandbox $NS/$SANDBOX and its runtime ID"
+        echo "Waiting for AgentCoreSandbox {{.AGENTCORE_NAMESPACE}}/{{.AGENTCORE_SANDBOX}} runtime ID"
         ID=''
         for i in $(seq 1 240); do
-          ID="$(kubectl get agentcoresandbox "$SANDBOX" -n "$NS" -o jsonpath='{.status.runtimeID}' 2>/dev/null || true)"
-          ST="$(kubectl get agentcoresandbox "$SANDBOX" -n "$NS" -o jsonpath='{.status.runtimeStatus}' 2>/dev/null || true)"
-          if [ "$ST" = READY ] && [ -n "$ID" ]; then break; fi
-          case "$ST" in *FAILED*) echo "ERROR: sandbox runtime status $ST" >&2; exit 1;; esac
+          ID="$(kubectl get agentcoresandbox '{{.AGENTCORE_SANDBOX}}' -n '{{.AGENTCORE_NAMESPACE}}' -o jsonpath='{.status.runtimeID}' 2>/dev/null || true)"
+          [ -n "$ID" ] && break
           sleep 5
         done
-        [ "$ST" = READY ] && [ -n "$ID" ] || { echo "ERROR: sandbox did not reach READY in 20 minutes (status=${ST:-missing}, id=${ID:-missing})" >&2; exit 1; }
-        # ArgoCD applies the bootstrap asynchronously. READY/V2 on the old mode
-        # is not proof the requested network update has even started yet.
-        WANT_MODE='{{.AGENTCORE_NETWORK_MODE | default "PUBLIC"}}'
-        case "$WANT_MODE" in
-          PUBLIC) WANT_SUBNETS='[]'; WANT_SG='';;
-          VPC)
-            WANT_SUBNETS="$(terraform -chdir={{.TF_DIR}} output -json private_subnet_ids)"
-            WANT_SG="$(terraform -chdir={{.TF_DIR}} output -raw agentcore_security_group_id)"
-            [ -n "$WANT_SG" ] && [ "$WANT_SG" != null ] || { echo 'ERROR: missing AgentCore VPC security group output' >&2; exit 1; }
-            ;;
-          *) echo 'ERROR: AGENTCORE_NETWORK_MODE must be PUBLIC or VPC' >&2; exit 1;;
-        esac
-        for i in $(seq 1 240); do
-          STATE="$(aws bedrock-agentcore-control get-agent-runtime --agent-runtime-id "$ID" --query '{status:status,network:networkConfiguration}' --output json)"
-          ST="$(printf '%s' "$STATE" | python3 -c 'import json,sys;print(json.load(sys.stdin)["status"])')"
-          case "$ST" in *FAILED*) echo "ERROR: AgentCore runtime $ID status $ST (network=$STATE)" >&2; exit 1;; esac
-          MATCH="$(printf '%s' "$STATE" | python3 -c '
-        import json, sys
-        network = json.load(sys.stdin).get("network") or {}
-        mode, subnets, sg = sys.argv[1:]
-        config = network.get("networkModeConfig") or {}
-        print("yes" if network.get("networkMode") == mode and (
-            mode == "PUBLIC" or (
-                set(config.get("subnets", [])) == set(json.loads(subnets))
-                and set(config.get("securityGroups", [])) == {sg}
-            )
-        ) else "no")
-        ' "$WANT_MODE" "$WANT_SUBNETS" "$WANT_SG")"
-          if [ "$ST" = READY ] && [ "$MATCH" = yes ]; then break; fi
-          sleep 5
-        done
-        [ "$ST" = READY ] && [ "$MATCH" = yes ] || { echo "ERROR: AgentCore runtime $ID did not reach READY with $WANT_MODE network in 20 minutes (actual=$STATE)" >&2; exit 1; }
+        [ -n "$ID" ] || { echo 'ERROR: sandbox has no runtime ID after 20 minutes' >&2; exit 1; }
+        # AWS is authoritative; READY on an old network is not a completed sync.
+        poll() {
+          local i state status matched
+          for i in $(seq 1 240); do
+            state="$(aws bedrock-agentcore-control get-agent-runtime --agent-runtime-id "$ID" \
+              --query '{status:status,network:networkConfiguration,platform:platformVersion}' --output json)"
+            status="$(printf '%s' "$state" | python3 -c 'import json,sys;print(json.load(sys.stdin)["status"])')"
+            case "$status" in *FAILED*) echo "ERROR: runtime $ID: $state" >&2; return 1;; esac
+            matched="$(printf '%s' "$state" | python3 -c '
+        import json,sys,os
+        d=json.load(sys.stdin); n=d.get("network") or {}; c=n.get("networkModeConfig") or {}; mode=os.environ["AGENTCORE_NETWORK_MODE"]
+        ok=n.get("networkMode")==mode and (mode=="PUBLIC" or (set(c.get("subnets",[]))==set(json.loads(os.environ["AGENTCORE_SUBNETS"])) and set(c.get("securityGroups",[]))==set(json.loads(os.environ["AGENTCORE_SECURITY_GROUPS"]))))
+        print("yes" if ok and (not sys.argv[1] or d.get("platform")==sys.argv[1]) else "no")
+        ' "$1")"
+            [ "$status" = READY ] && [ "$matched" = yes ] && return 0
+            sleep 5
+          done
+          echo "ERROR: runtime $ID not READY on $AGENTCORE_NETWORK_MODE/$1 in 20 minutes: $state" >&2
+          return 1
+        }
+        poll ''
         CUR="$(aws bedrock-agentcore-control get-agent-runtime --agent-runtime-id "$ID" --query platformVersion --output text)"
         if [ "$CUR" = "$WANT" ]; then echo "✓ AgentCore runtime $ID already on $WANT"; exit 0; fi
         echo "Updating AgentCore runtime $ID from $CUR to $WANT (snapshot preparation can take minutes)"
@@ -305,17 +292,8 @@ tasks:
           --output json | python3 -c 'import json,sys; d=json.load(sys.stdin); print(json.dumps({k:v for k,v in d.items() if v is not None}))' > "$RT"
         aws bedrock-agentcore-control update-agent-runtime --agent-runtime-id "$ID" \
           --cli-input-json "file://$RT" --platform-version "$WANT"
-        for i in $(seq 1 120); do
-          ST="$(aws bedrock-agentcore-control get-agent-runtime --agent-runtime-id "$ID" --query status --output text)"
-          if [ "$ST" = READY ]; then
-            CUR="$(aws bedrock-agentcore-control get-agent-runtime --agent-runtime-id "$ID" --query platformVersion --output text)"
-            [ "$CUR" = "$WANT" ] || { echo "ERROR: runtime READY but platformVersion is $CUR, expected $WANT" >&2; exit 1; }
-            echo "✓ AgentCore runtime $ID READY on $WANT"; exit 0
-          fi
-          case "$ST" in *FAILED*) echo "ERROR: AgentCore runtime $ID status $ST" >&2; exit 1;; esac
-          sleep 5
-        done
-        echo "ERROR: AgentCore runtime $ID stayed $ST for 10 minutes" >&2; exit 1
+        poll "$WANT"
+        echo "✓ AgentCore runtime $ID READY on $WANT with $AGENTCORE_NETWORK_MODE network"
 
   apply-bootstrap:
     internal: true
@@ -360,18 +338,9 @@ tasks:
           [ -n "$AGENTCORE_IMAGE_URI" ] || { echo 'ERROR: set AGENTCORE_IMAGE=<digest-pinned-URI> (first run task agentcore-image)' >&2; exit 1; }
           [[ "$AGENTCORE_IMAGE_URI" =~ @sha256:[a-f0-9]{64}$ ]] || { echo 'ERROR: AGENTCORE_IMAGE must be an ECR digest-pinned URI (@sha256:...)' >&2; exit 1; }
           export AGENTCORE_NETWORK_MODE='{{.AGENTCORE_NETWORK_MODE | default "PUBLIC"}}'
-          export AGENTCORE_SUBNETS='[]' AGENTCORE_SECURITY_GROUPS='[]'
-          case "$AGENTCORE_NETWORK_MODE" in
-            PUBLIC) ;;
-            VPC)
-              SUBNET_JSON="$(terraform output -json private_subnet_ids)"
-              SG="$(terraform output -raw agentcore_security_group_id)"
-              [ -n "$SG" ] && [ "$SG" != null ] && [ "$SG" != None ] || { echo 'ERROR: no AgentCore security group; set enable_agentcore_vpc=true and run task tf:apply' >&2; exit 1; }
-              export AGENTCORE_SUBNETS="$(printf '%s' "$SUBNET_JSON" | python3 -c 'import json,sys; a=json.load(sys.stdin); assert isinstance(a,list) and a, "no private subnets"; print(json.dumps(a))')"
-              export AGENTCORE_SECURITY_GROUPS="$(python3 -c 'import json,sys;print(json.dumps([sys.argv[1]]))' "$SG")"
-              ;;
-            *) echo 'ERROR: AGENTCORE_NETWORK_MODE must be PUBLIC or VPC' >&2; exit 1;;
-          esac
+          source ../../agentcore/network.sh
+          export AGENTCORE_SANDBOX='{{.AGENTCORE_SANDBOX}}'
+          export AGENTCORE_NAMESPACE='{{.AGENTCORE_NAMESPACE}}'
           echo "  agentcore: $AGENTCORE_IMAGE_URI ($AGENTCORE_NETWORK_MODE)"
         fi
 
@@ -388,7 +357,7 @@ tasks:
           echo "           the image (see examples/dark-factory-kata/README.md)."
         fi
 
-        VARS='$DESTINATION_CLUSTER $KARPENTER_NODE_ROLE $AUTO_MODE_NODE_ROLE $GITOPS_REPO_URL $GITOPS_REVISION $CODER_IMAGE $CODER_IMAGE_TAG $ACCOUNT_ID $AGENTCORE_IMAGE_URI $AGENTCORE_NETWORK_MODE $AGENTCORE_SUBNETS $AGENTCORE_SECURITY_GROUPS'
+        VARS='$DESTINATION_CLUSTER $KARPENTER_NODE_ROLE $AUTO_MODE_NODE_ROLE $GITOPS_REPO_URL $GITOPS_REVISION $CODER_IMAGE $CODER_IMAGE_TAG $ACCOUNT_ID $AGENTCORE_IMAGE_URI $AGENTCORE_NETWORK_MODE $AGENTCORE_SUBNETS $AGENTCORE_SECURITY_GROUPS $AGENTCORE_SANDBOX $AGENTCORE_NAMESPACE'
         for f in ../../{{.DIR}}/*.yaml; do
           envsubst "$VARS" < "$f" | kubectl apply -f -
         done
@@ -765,9 +734,9 @@ tasks:
       # instead of leaking them when the cluster goes away.
       - kubectl delete sandboxclaims --all -A --ignore-not-found --timeout=180s || true
       - kubectl delete microvms.lambdamicrovms.services.k8s.aws --all -A --ignore-not-found --timeout=300s || true
-      # AgentCore sessions expire on idle/maxLifetime; the runtime belongs to the
-      # ArgoCD app. Delete instances before the cluster so ACK can remove runtime/role.
-      - kubectl delete agentcoresandboxes.kro.run --all -A --ignore-not-found --timeout=300s || true
+      # Delete the ArgoCD owner: self-heal would recreate a directly deleted instance.
+      # Its resources-finalizer cascades to the AgentCore runtime before cluster teardown.
+      - kubectl delete application agentcore-substrate -n argocd --ignore-not-found --timeout=600s || true
 
   tf:destroy:
     desc: terraform destroy
