@@ -21,7 +21,13 @@ const ISSUE_NUMBER = process.env.ISSUE_NUMBER || "";
 const BASE_BRANCH = process.env.BASE_BRANCH || "main";
 const TRIGGER_LABEL = process.env.TRIGGER_LABEL || "dark-factory";
 // Where the coder ran, for the verdict comment. Same label map as fix-round routing.
-const SUBSTRATE = { "darkfactory-lambda": "Lambda MicroVM", "darkfactory-nitro": "Nitro-isolated microVM" }[TRIGGER_LABEL] || "Kata micro-VM";
+const SUBSTRATE_BY_LABEL = {
+  "dark-factory": "Kata micro-VM",
+  "darkfactory-lambda": "Lambda MicroVM",
+  "darkfactory-nitro": "Nitro-isolated microVM",
+  "darkfactory-agentcore": "Amazon Bedrock AgentCore Runtime microVM",
+};
+const SUBSTRATE = SUBSTRATE_BY_LABEL[TRIGGER_LABEL] || "Kata micro-VM";
 const ARGO_NAMESPACE = process.env.ARGO_NAMESPACE || "argo";
 const DEVOPS_CHECK = process.env.DEVOPS_CHECK || "";
 const SECURITY_CHECK = process.env.SECURITY_CHECK || "";

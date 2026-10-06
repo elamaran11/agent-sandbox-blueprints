@@ -32,7 +32,7 @@ const ISSUE = process.env.DF_ISSUE_NUMBER;
 const BRANCH = process.env.DF_BRANCH || `df/issue-${ISSUE}`;
 const BASE = process.env.DF_BASE_BRANCH || "main";
 const TITLE = process.env.DF_ISSUE_TITLE || `Dark Factory: issue #${ISSUE}`;
-// Named in the completion comment. Only df-run-nitro sets it today.
+// Named in PR comments. Lambda, Nitro and AgentCore set it; Kata uses the default.
 const SUBSTRATE = process.env.DF_SUBSTRATE || "Kata micro-VM";
 // Agentic engine the VM runs. Both engines are first-class and selectable:
 //   claude → claude -p (Claude Code, default)   |   kiro → kiro run --headless
