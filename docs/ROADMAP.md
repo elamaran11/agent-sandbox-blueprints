@@ -181,9 +181,8 @@ kubectl logs -n argo-events -l sensor-name=dark-factory --tail=200 \
 `comment-body`. That is how PR #149 went from DevOps-Agent-blocked to approved.
 
 For AgentCore, workflow `df-iterate-6026182660` submitted
-`df-run-agentcore-13-i1`, which Succeeded on a new head for
-[PR #14](https://github.com/5herlocked/dark-factory-sandbox/pull/14), with
-implementation and holdout statuses green. This proves the base64 fix-round
+`df-run-agentcore-13-i1`, which Succeeded on a new head with implementation and
+holdout statuses green. This proves the base64 fix-round
 path, **not** the automatic webhook trigger or the plain `iterateNote` fallback.
 
 ### 9. A claim that injects env never uses the warm pool
