@@ -230,7 +230,7 @@ tasks:
       - |
         set -euo pipefail
         if [ -z '{{.AGENTCORE_IMAGE | default ""}}' ]; then
-          task agentcore-image
+          task agentcore-image REGION='{{.REGION}}' IMAGE_TAG='{{.IMAGE_TAG | default "latest"}}' AGENTCORE_IMAGE_REVISION='{{.AGENTCORE_IMAGE_REVISION | default "r1"}}'
         else
           printf '%s\n' '{{.AGENTCORE_IMAGE}}' > agentcore/.image-uri
         fi
