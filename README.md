@@ -25,7 +25,7 @@ autonomous coding agent that takes a GitHub issue, implements it, tests it, gets
 merges it — with a human approving *evidence*, not diffs.
 
 The agent runs untrusted, LLM-generated code, so it never runs in a shared-kernel container. This
-blueprint gives you **three hardware-isolated substrates** for it, behind one identical developer
+blueprint gives you **four hardware-isolated substrates** for it, behind one identical developer
 experience:
 
 | Substrate | What it is | Best for |
@@ -105,7 +105,7 @@ examples/
   dark-factory-kata/    Run the pattern on Kata
   dark-factory-lambda/  Run the pattern on Lambda MicroVM
   dark-factory-nitro/   Run the pattern on Nitro Sandbox
-  dark-factory-agentcore/            Run the pattern on AgentCore Runtime
+  dark-factory-agentcore/  Run the pattern on AgentCore Runtime
 docs/               Architecture, substrate comparison, diagrams, prerequisites, troubleshooting
 ```
 
@@ -140,8 +140,7 @@ task up          # terraform apply → EKS + Karpenter + Managed ArgoCD/ACK/KRO,
 task kata        # nested-virt Karpenter pools + kata-deploy (clh/qemu/fc) + sandbox templates
 task lambda      # lambdamicrovms ACK controller + KRO graph + hook-server image + shim bridge
 task nitro       # Auto Mode NodePool + pod isolation RuntimeClasses + sandbox templates
-task agentcore-image   # push arm64 host image, prints a digest-pinned ECR URI
-AGENTCORE_IMAGE=<repo@sha256:digest> task agentcore  # ACK + KRO runtime; idempotent V2 flip
+task agentcore   # Managed ACK + KRO runtime, V2 flip; builds + pushes the arm64 host image on first run
 ```
 
 `task nitro` needs `enable_auto_mode = true` in `terraform.tfvars` and an account enabled
@@ -178,7 +177,7 @@ task down        # destroys everything, including the sandboxes and node pools
 | **Scale to zero** | Node pool consolidates when idle | **VM suspends between rounds** | Empty nodes go after 10 min (`targetIdle: 1` keeps one warm) | Coder session stops each round; runtime remains provisioned |
 | **Persistent workspace** | ✅ Volume-backed | ❌ Read-only rootfs (`/tmp` only) | ✅ Volume-backed `Sandbox` (Auto Mode EBS); the Dark Factory coder uses an ephemeral overlay | ❌ Fresh `/tmp` workspace each round; GitHub holds state |
 | **GPU** | ✅ via `kata-qemu` (VFIO) | ❌ | Not covered here | ❌ In this microVM variant; ACRI is [blocked by the ACK SDK model](docs/ROADMAP.md) |
-| **Maturity** | Production-ready | Preview / pre-GA | Private preview | Not yet live-verified in this blueprint |
+| **Maturity** | Production-ready | Preview / pre-GA | Private preview | GA service; live-verified here (PUBLIC + VPC, V2, first run, fix round, label trigger — see [SUBSTRATES.md](docs/SUBSTRATES.md)) |
 
 Full comparison, benchmark timings, and the VMM capability matrix:
 **[docs/SUBSTRATES.md](docs/SUBSTRATES.md)**

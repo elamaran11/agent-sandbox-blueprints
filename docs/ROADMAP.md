@@ -65,7 +65,7 @@ installed and usable for stateless workloads, but not for the Dark Factory pipel
 | GPU sandboxes | `kata-qemu` + VFIO on a nested-virt GPU family, for agents that need inference locally |
 | Cost reporting per run | Attribute Bedrock tokens + compute minutes to a PR, so the economics are visible |
 | AgentCore Runtime Instances (ACRI) and V2 in ACK | Ask `aws-controllers-k8s/bedrockagentcorecontrol-controller` maintainers to bump the SDK model so `CapacityProvider`, `capacityProviderConfiguration`, and `platformVersion` are declarative. ACRI remains blocked on that SDK model; `task agentcore-v2` sets V2 after ACK creates the ordinary runtime. |
-| Gate WorkflowTemplate `templateRef` deduplication | Gate templates are copy-pasted across three WorkflowTemplates; `templateRef` dedup pending. Keep existing Kata and Lambda templates stable until this is done separately. |
+| Gate WorkflowTemplate `templateRef` deduplication | Gate templates are copy-pasted across four WorkflowTemplates; `templateRef` dedup pending. Keep existing Kata, Lambda and Nitro templates stable until this is done separately. |
 
 ## Non-goals
 
@@ -79,8 +79,8 @@ Kept out on purpose, because they obscure the pattern:
 
 ## Known gaps (as of the first verified end-to-end runs)
 
-Everything below is **known and deliberate to defer**, not undiscovered. Both
-substrates have produced reviewed, mergeable PRs with both AWS review agents gating.
+Everything below is **known and deliberate to defer**, not undiscovered. Kata and Lambda
+have produced reviewed, mergeable PRs with both AWS review agents gating.
 These are the edges you will hit next.
 
 ### 1. No public webhook — runs are submitted directly
@@ -108,7 +108,7 @@ enabling the agent. Documented with the `kubectl` in [MANUAL-STEPS §5d](MANUAL-
 
 ### 3. `deploy-test` runs despite `enabled: false`
 
-It is defaulted off in all four values trees (the blueprint ships no deploy-test image
+It is defaulted off in all five values trees (the blueprint ships no deploy-test image
 and Terraform creates no ECR repo for one), yet it executed on a run and posted
 `dark-factory/deploy-test`. Harmless when it passes; misleading when it fails. **Root
 cause not established** — do not assume the flag works.
@@ -131,11 +131,11 @@ name fails permanently with `ConflictException`. Worked around by keying the ima
 bucket and roles to the cluster name. Revisit when the controller supports adoption, or
 goes GA under Managed ACK.
 
-### 6. The four example values trees duplicate common settings
+### 6. The shared and example values trees duplicate common settings
 
 `examples/_shared/values.yaml` plus a `defaults.yaml` per example, because a subchart's
 values are invisible to parent templates. AgentCore has separate substrate-only keys;
-CI compares the common fields across all three defaults, and `task lint:deps` checks
+CI compares the common fields across all four defaults, and `task lint:deps` checks
 the vendored shared chart. But
 the real fix is moving each example's WorkflowTemplate into the shared subchart behind a
 `substrate` value so there is one tree. The same split is why `task demo` must `--set`

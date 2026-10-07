@@ -84,7 +84,7 @@ model call.
 | Elastic IPs | The VPC uses one for its NAT gateway |
 | VPCs per region | One is created |
 | AWS Lambda MicroVM limits | Preview service — concurrent MicroVMs may be limited per account |
-| AgentCore Runtime availability and concurrent sessions | Check this account and region before enabling the third substrate |
+| AgentCore Runtime availability and concurrent sessions | Check this account and region before enabling the AgentCore substrate |
 
 **Nested virtualization:** Kata needs it, and not every instance family exposes it. The
 `nodepools` values list validated families; if provisioning fails with a capacity error,

@@ -24,8 +24,7 @@ else is reconciled from git.
 
 ## The sandbox contract
 
-Every substrate implements the same three upstream CRDs, which is why the pipeline does not
-care which one it is running on:
+Kata, Lambda MicroVM and Nitro Sandbox implement the same three upstream CRDs:
 
 | CRD | Meaning |
 |---|---|

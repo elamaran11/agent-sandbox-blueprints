@@ -54,9 +54,10 @@ task demo-nitro
 Create an issue describing a small, self-contained change, and add the label
 **`darkfactory-nitro`**. The Kata example's sample issue works here too.
 
-The label is the only thing that picks the substrate. One cluster can run all three
+The label is the only thing that picks the substrate. One cluster can run all four
 examples side by side for different issues: `dark-factory` goes to Kata,
-`darkfactory-lambda` to Lambda MicroVM, `darkfactory-nitro` here. Give each issue one
+`darkfactory-lambda` to Lambda MicroVM, `darkfactory-nitro` here, and
+`darkfactory-agentcore` to AgentCore Runtime. Give each issue one
 substrate label. Every substrate works on the same `df/issue-<n>` branch and PR, so a
 second run on an issue that already has a PR picks up the first run's commit as its own.
 
