@@ -27,9 +27,11 @@ permissions, independent rate limits. The manifests only require a usable `token
 this is a credential swap, not a pipeline change.
 
 ### External review agents are not reproducible
-The AWS Security and DevOps reviewers are GitHub Apps tied to specific accounts, so they
-are off by default. The default gate set (hidden-scenario holdout + deploy test) works for
-everyone, but it is a weaker signal than a real security review.
+The AWS reviewers need GitHub App registration and a repo connection in each service.
+The chart cannot supply those. By default, the workflow waits for both Apps even if
+neither is installed. See [MANUAL-STEPS §5](MANUAL-STEPS.md#5-set-up-the-review-agents-step-by-step).
+The default gate set (hidden-scenario holdout + deploy test) works for everyone, but it
+is a weaker signal than a real security review.
 
 ### Lambda MicroVM is pre-GA
 Expect API changes. Resume-from-suspend is intermittently flaky and occasionally
@@ -64,6 +66,8 @@ installed and usable for stateless workloads, but not for the Dark Factory pipel
 | Long-lived workspaces (remote IDE) | The Kata substrate + a persistent volume is most of a Coder/Gitpod-style dev environment; `code-server` in the sandbox is a small step |
 | GPU sandboxes | `kata-qemu` + VFIO on a nested-virt GPU family, for agents that need inference locally |
 | Cost reporting per run | Attribute Bedrock tokens + compute minutes to a PR, so the economics are visible |
+| AgentCore Runtime Instances (ACRI) and V2 in ACK | Ask `aws-controllers-k8s/bedrockagentcorecontrol-controller` maintainers to bump the SDK model so `CapacityProvider`, `capacityProviderConfiguration`, and `platformVersion` are declarative. ACRI remains blocked on that SDK model; `task agentcore-v2` sets V2 after ACK creates the ordinary runtime. |
+| Gate WorkflowTemplate `templateRef` deduplication | Gate templates are copy-pasted across four WorkflowTemplates; `templateRef` dedup pending. Keep existing Kata, Lambda and Nitro templates stable until this is done separately. |
 
 ## Non-goals
 
@@ -77,8 +81,8 @@ Kept out on purpose, because they obscure the pattern:
 
 ## Known gaps (as of the first verified end-to-end runs)
 
-Everything below is **known and deliberate to defer**, not undiscovered. Both
-substrates have produced reviewed, mergeable PRs with both AWS review agents gating.
+Everything below is **known and deliberate to defer**, not undiscovered. Kata and Lambda
+have produced reviewed, mergeable PRs with both AWS review agents gating.
 These are the edges you will hit next.
 
 ### 1. No public webhook — runs are submitted directly
@@ -96,28 +100,38 @@ get an NLB on EKS 1.36 — in-tree cloud LoadBalancer support is gone, so it sit
 **Fix:** install the **AWS Load Balancer Controller** as a platform addon. The
 `dark-factory-webhook` Service is already in the chart and will resolve once it exists.
 
-### 2. Security Agent space IDs must be seeded by hand
+### 2. Security Agent setup is manual
 
-OAP ships a PreSync Job that finds-or-creates the Agent Space and writes its IDs into a
-Secret. This blueprint does not port it, so `securityAgent.secretName` must exist before
-enabling the agent. Documented with the `kubectl` in [MANUAL-STEPS §5d](MANUAL-STEPS.md).
-
-**Fix:** port that Job, or replace it with a Terraform-managed lookup.
+The chart includes `bootstrap-agentspace.sh` but has no Job that runs it. The PR gate
+reads the GitHub bot's review and comments. It does not need a Secret with space IDs.
+Set up the GitHub integration, connect the repo to a Security Agent Space with code
+review enabled, and turn on **Code review comments** ([MANUAL-STEPS §5d](MANUAL-STEPS.md#5d-enable-the-security-agent)).
 
 ### 3. `deploy-test` runs despite `enabled: false`
 
-It is defaulted off in all three values trees (the blueprint ships no deploy-test image
+It is defaulted off in all five values trees (the blueprint ships no deploy-test image
 and Terraform creates no ECR repo for one), yet it executed on a run and posted
 `dark-factory/deploy-test`. Harmless when it passes; misleading when it fails. **Root
 cause not established** — do not assume the flag works.
 
-### 4. Lambda workflow reports Failed after a successful PR
+### 4. Unexplained `Failed` phase after review waits
 
-`df-run-lambda` finished `Failed` with `provision-microvm` exiting 1, *after* the PR was
-already built, reviewed and green. So **workflow phase ≠ PR outcome**, in both
-directions (a Kata run reported `Succeeded` while its PR was blocked by an agent). Judge
-a run by its PR checks, not its Argo phase. The failing tail is likely the
-suspend/teardown step.
+The review master switch (`review.enabled`) controls whether the DevOps and Security
+review DAG tasks exist. `devopsAgent.enabled` and `securityAgent.enabled` do not remove
+those tasks. When neither App reports, both scripts wait out their timeouts (15 minutes
+by default) and exit 0. `devops-gate` writes nothing to the PR. `dark-factory/security`
+stays `pending`, which blocks the merge workflow on approval.
+
+The workflow can report `Failed` after a good PR, as an AgentCore run did in early
+October 2026. **Root cause not established.** Argo sets the `devops-gate` node deadline
+to `devopsAgent.waitSeconds + 60` seconds and the `security-agent` node deadline to
+`securityAgent.pollTimeoutSeconds + 300` seconds. Whether pod start time can push the
+DevOps node past its deadline was not tested. On 2026-11-06 the gate pods of two
+AgentCore runs exited 0 after about 15 minutes.
+
+Disable `review.enabled` in local
+`values.yaml` until both Apps are installed. A workflow's phase is not a PR verdict:
+check the PR head's implementation and gate statuses separately.
 
 ### 5. MicrovmImage names are scoped per cluster to avoid collisions
 
@@ -127,10 +141,12 @@ name fails permanently with `ConflictException`. Worked around by keying the ima
 bucket and roles to the cluster name. Revisit when the controller supports adoption, or
 goes GA under Managed ACK.
 
-### 6. The three example values trees are byte-identical duplicates
+### 6. The shared and example values trees duplicate common settings
 
 `examples/_shared/values.yaml` plus a `defaults.yaml` per example, because a subchart's
-values are invisible to parent templates. `task lint:deps` and CI guard the drift, but
+values are invisible to parent templates. AgentCore has separate substrate-only keys;
+CI compares the common fields across all four defaults, and `task lint:deps` checks
+the vendored shared chart. But
 the real fix is moving each example's WorkflowTemplate into the shared subchart behind a
 `substrate` value so there is one tree. The same split is why `task demo` must `--set`
 every value at **both** scopes.
@@ -140,11 +156,12 @@ every value at **both** scopes.
 The trees were extracted wholesale from OAP and still contain keys this blueprint never
 reads. They are harmless but make the surface look larger than it is.
 
-### 8. Comment → `df-iterate` auto-trigger is unverified
+### 8. Comment → `df-iterate` auto-trigger fails in the Sensor
 
-Labelling an issue triggers a run end to end (proven on both substrates). Commenting on
-a PR to request a fix does **not** — the sensor receives the webhook (GitHub reports
-`200 OK`) and then discards it:
+Labelling an issue triggers a run end to end, including AgentCore issue #13 → PR #14.
+Commenting on that PR at 2026-10-06 21:56:19 UTC did **not** trigger `df-iterate`:
+the Sensor received the `issue_comment` event (ID
+`4d30d56c17c1496693d13daa0090418a`) and discarded it:
 
 ```
 expr filter error (Cannot transition token types from
@@ -172,6 +189,11 @@ kubectl logs -n argo-events -l sensor-name=dark-factory --tail=200 \
 
 **Workaround (proven):** submit `df-iterate` directly with the finding as
 `comment-body`. That is how PR #149 went from DevOps-Agent-blocked to approved.
+
+For AgentCore, workflow `df-iterate-6026182660` submitted
+`df-run-agentcore-13-i1`, which Succeeded on a new head with implementation and
+holdout statuses green. This proves the base64 fix-round
+path, **not** the automatic webhook trigger or the plain `iterateNote` fallback.
 
 ### 9. A claim that injects env never uses the warm pool
 

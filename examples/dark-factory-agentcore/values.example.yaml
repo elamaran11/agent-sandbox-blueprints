@@ -1,0 +1,67 @@
+# Copy to values.yaml (gitignored) and edit these chart keys.
+
+trigger:
+  argoEvents:
+    # Repos whose issues fire the factory.
+    repositories:
+      - owner: your-org
+        names:
+          - your-sandbox-repo
+    # Public URL GitHub posts webhooks to. Leave "" and submit Workflows directly
+    # if you have no load balancer — see docs/MANUAL-STEPS.md §2.
+    webhookUrl: ""
+    # LoadBalancer needs the AWS Load Balancer Controller on EKS 1.36+.
+    serviceType: LoadBalancer
+
+# The EventSource and Sensor are in the shared chart. Keep its trigger settings
+# in sync with the parent chart and enable the DevOps result at both scopes.
+dark-factory-shared:
+  trigger:
+    argoEvents:
+      repositories:
+        - owner: your-org
+          names:
+            - your-sandbox-repo
+      webhookUrl: ""
+      serviceType: LoadBalancer
+  devopsAgent:
+    enabled: false
+    checkRunName: "aws-devops-agent/code-change-risk-analysis"  # reviews since 2026-11-17
+
+# The coder runs in a disposable AgentCore Runtime session (direct Bedrock).
+agentcore:
+  region: us-west-2
+  namespace: agent-sandbox-system
+  # sandboxName is injected by task demo-agentcore (Taskfile var AGENTCORE_SANDBOX, default coder).
+
+# The runtime image uses the shared coder's default CLI (Claude Code). Engine
+# selection is configured in the runtime image, not in this example's payload.
+
+# microvm.enabled is cluster-wide: every example applies the same shared
+# dark-factory-workflow-sandbox Role. Leave it on when Lambda is installed;
+# disabling it here would remove Lambda's MicroVM RBAC rules.
+
+# ── Review agents ────────────────────────────────────────────────────────────
+# The gates wait for the GitHub Apps when review.enabled is true. Setup: docs/MANUAL-STEPS.md §5.
+securityAgent:
+  enabled: false
+  blockLevel: medium      # any finding fails dark-factory/security unless set to none
+
+devopsAgent:
+  enabled: false
+  gate: check             # wait for the DevOps Agent App's commit status
+  checkRunName: "aws-devops-agent/code-change-risk-analysis"  # reviews since 2026-11-17
+
+# ── Gates ────────────────────────────────────────────────────────────────────
+holdout:
+  enabled: true
+  threshold: 0.90         # fraction of hidden scenarios that must pass
+
+deployTest:
+  # OFF: this blueprint ships no deploy-test image and terraform creates no repo
+  # for one. Build your own, set .image, then enable.
+  enabled: false
+
+iterate:
+  enabled: true
+  maxIterations: 3

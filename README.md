@@ -12,6 +12,7 @@ running inside a micro-VM it cannot escape.
 [![Kata](https://img.shields.io/badge/Kata-micro--VM-1e88e5)](https://katacontainers.io/)
 [![Lambda MicroVM](https://img.shields.io/badge/AWS_Lambda-MicroVM-FF9900?logo=awslambda&logoColor=white)](https://aws.amazon.com/lambda/)
 [![Nitro Sandbox](https://img.shields.io/badge/EKS_Pod_Isolation-Nitro_Sandbox-FF9900?logo=amazonaws&logoColor=white)](nitro-sandbox/README.md)
+[![AgentCore](https://img.shields.io/badge/Amazon_Bedrock-AgentCore-FF9900)](https://aws.amazon.com/bedrock/agentcore/)
 
 </div>
 
@@ -24,7 +25,7 @@ autonomous coding agent that takes a GitHub issue, implements it, tests it, gets
 merges it — with a human approving *evidence*, not diffs.
 
 The agent runs untrusted, LLM-generated code, so it never runs in a shared-kernel container. This
-blueprint gives you **three hardware-isolated substrates** for it, behind one identical developer
+blueprint gives you **four hardware-isolated substrates** for it, behind one identical developer
 experience:
 
 | Substrate | What it is | Best for |
@@ -32,6 +33,7 @@ experience:
 | **Kata micro-VM** | Hardware-isolated pods on nested-virt EKS nodes — your own kernel per sandbox, three hypervisors (Cloud Hypervisor, QEMU, Firecracker) | Production-ready today; long-lived workspaces; GPU (via QEMU) |
 | **AWS Lambda MicroVM** | Serverless Firecracker VMs provisioned on demand, suspended while idle, terminated at merge | Bursty agent work; scale-to-zero economics; no node pool to operate |
 | **Nitro Sandbox** | EKS Pod Isolation: every sandbox pod boots its own microVM on a Nitro-isolated slice of an Auto Mode node, selected with one RuntimeClass | Kata's `kubectl`-native workflow without nested virtualization or a runtime to install |
+| **Amazon Bedrock AgentCore Runtime** | Managed microVM compute with disposable sessions; ACK/KRO create the runtime and V2 restores an idle snapshot per session | Separate coding rounds without a retained workspace; direct Bedrock inference ([verified scope](docs/SUBSTRATES.md)) |
 
 Pick one, or run them side by side. **The pipeline, review gates, and UX are identical.** The only
 difference is a label on the GitHub issue.
@@ -55,7 +57,7 @@ flowchart TB
 
     subgraph PIPE["examples/ — Dark Factory pipeline"]
         SENSOR["Argo Events<br/>sensor"]
-        WF["Argo Workflows<br/>df-run / df-run-lambda / df-run-nitro"]
+        WF["Argo Workflows<br/>df-run / df-run-lambda / df-run-nitro / df-run-agentcore"]
         GATES["holdout · deploy-test<br/>security · devops"]
     end
 
@@ -63,6 +65,7 @@ flowchart TB
         KATA["kata/<br/>Kata micro-VM<br/>clh · qemu · fc"]
         LMVM["lambda-microvm/<br/>AWS Lambda MicroVM<br/>suspend / resume"]
         NITRO["nitro-sandbox/<br/>Nitro Sandbox<br/>EKS Pod Isolation"]
+        ACR["agentcore/<br/>AgentCore Runtime<br/>disposable sessions"]
     end
 
     subgraph INFRA["infrastructure/ — cluster + platform"]
@@ -74,7 +77,8 @@ flowchart TB
     WF -->|claim sandbox| KATA
     WF -->|provision MicroVM| LMVM
     WF -->|claim sandbox| NITRO
-    KATA & LMVM & NITRO -->|agent writes code| PR
+    WF -->|invoke session| ACR
+    KATA & LMVM & NITRO & ACR -->|agent writes code| PR
     PR --> GATES --> PR
     INFRA --- SUB
     EKS --- ADDONS
@@ -96,10 +100,12 @@ infrastructure/     Terraform (VPC, EKS, Karpenter, Managed ArgoCD/ACK/KRO) + Gi
 kata/               Kata substrate: 3 VMMs, nested-virt Karpenter pools, sandbox templates
 lambda-microvm/     Lambda MicroVM substrate: ACK controller, KRO graph, hook-server image, shim
 nitro-sandbox/      Nitro Sandbox substrate: Auto Mode NodePool, RuntimeClasses, sandbox templates, samples (up to 20 slots per node, requests size the microVM)
+agentcore/          AgentCore Runtime substrate: ACK controller, KRO graph, arm64 host image
 examples/
   dark-factory-kata/    Run the pattern on Kata
   dark-factory-lambda/  Run the pattern on Lambda MicroVM
   dark-factory-nitro/   Run the pattern on Nitro Sandbox
+  dark-factory-agentcore/  Run the pattern on AgentCore Runtime
 docs/               Architecture, substrate comparison, diagrams, prerequisites, troubleshooting
 ```
 
@@ -134,6 +140,7 @@ task up          # terraform apply → EKS + Karpenter + Managed ArgoCD/ACK/KRO,
 task kata        # nested-virt Karpenter pools + kata-deploy (clh/qemu/fc) + sandbox templates
 task lambda      # lambdamicrovms ACK controller + KRO graph + hook-server image + shim bridge
 task nitro       # Auto Mode NodePool + pod isolation RuntimeClasses + sandbox templates
+task agentcore   # Managed ACK + KRO runtime, V2 flip; builds + pushes the arm64 host image whenever AGENTCORE_IMAGE is unset
 ```
 
 `task nitro` needs `enable_auto_mode = true` in `terraform.tfvars` and an account enabled
@@ -144,13 +151,13 @@ for the EKS Pod Isolation preview. On a cluster that already exists, also set `c
 ```bash
 cp examples/dark-factory-kata/values.example.yaml examples/dark-factory-kata/values.yaml
 # edit: target repo, PAT secret, trigger label, model
-task demo-kata      # or: task demo-lambda, task demo-nitro
+task demo-kata      # or: task demo-lambda, task demo-nitro, task demo-agentcore
 ```
 
 Then register the GitHub webhook ([MANUAL-STEPS.md §2](docs/MANUAL-STEPS.md) — one
 manual step, because the address does not exist until the cluster does), label an
 issue, and watch the PR appear. Full walkthroughs:
-[Kata](examples/dark-factory-kata/README.md) · [Lambda MicroVM](examples/dark-factory-lambda/README.md) · [Nitro Sandbox](examples/dark-factory-nitro/README.md)
+[Kata](examples/dark-factory-kata/README.md) · [Lambda MicroVM](examples/dark-factory-lambda/README.md) · [Nitro Sandbox](examples/dark-factory-nitro/README.md) · [AgentCore Runtime](examples/dark-factory-agentcore/README.md)
 
 ### Tear down
 
@@ -162,15 +169,15 @@ task down        # destroys everything, including the sandboxes and node pools
 
 ## Choosing a substrate
 
-| | Kata micro-VM | Lambda MicroVM | Nitro Sandbox |
-|---|---|---|---|
-| **Isolation** | Own kernel per sandbox (VT-x) | Own kernel per sandbox (Firecracker) | Own microVM per pod (Nitro Enclaves) |
-| **Node setup** | Nested-virt Karpenter pools + kata-deploy | None, the VMs are remote | Auto Mode NodePool, nothing installed on the node |
-| **Provisioning** | Pre-warmed pool for env-less claims; the coder's env-injecting claim cold-starts ([ROADMAP #9](docs/ROADMAP.md#9-a-claim-that-injects-env-never-uses-the-warm-pool)) | On-demand, ~90 s cold start | Seconds on a node that holds the image; 27 s for the first 1 GB coder on a node; ~45 s with a small image when Auto Mode adds a node |
-| **Scale to zero** | Node pool consolidates when idle | **VM suspends between rounds** | Empty nodes go after 10 min (`targetIdle: 1` keeps one warm) |
-| **Persistent workspace** | ✅ Volume-backed | ❌ Read-only rootfs (`/tmp` only) | ✅ Volume-backed `Sandbox` (Auto Mode EBS); the Dark Factory coder uses an ephemeral overlay |
-| **GPU** | ✅ via `kata-qemu` (VFIO) | ❌ | Not covered here |
-| **Maturity** | Production-ready | Preview / pre-GA | Private preview |
+| | Kata micro-VM | Lambda MicroVM | Nitro Sandbox | AgentCore Runtime |
+|---|---|---|---|---|
+| **Isolation** | Own kernel per sandbox (VT-x) | Own kernel per sandbox (Firecracker) | Own microVM per pod (Nitro Enclaves) | Managed microVM compute per session |
+| **Node setup** | Nested-virt Karpenter pools + kata-deploy | None, the VMs are remote | Auto Mode NodePool, nothing installed on the node | None, the runtime is managed |
+| **Provisioning** | Pre-warmed pool for env-less claims; the coder's env-injecting claim cold-starts ([ROADMAP #9](docs/ROADMAP.md#9-a-claim-that-injects-env-never-uses-the-warm-pool)) | On-demand, ~90 s cold start | Seconds on a node that holds the image; 27 s for the first 1 GB coder on a node; ~45 s with a small image when Auto Mode adds a node | Runtime created once; V2 snapshot restores for each new session (not benchmarked here) |
+| **Scale to zero** | Node pool consolidates when idle | **VM suspends between rounds** | Empty nodes go after 10 min (`targetIdle: 1` keeps one warm) | Coder session stops each round; runtime remains provisioned |
+| **Persistent workspace** | ✅ Volume-backed | ❌ Read-only rootfs (`/tmp` only) | ✅ Volume-backed `Sandbox` (Auto Mode EBS); the Dark Factory coder uses an ephemeral overlay | ❌ Fresh `/tmp` workspace each round; GitHub holds state |
+| **GPU** | ✅ via `kata-qemu` (VFIO) | ❌ | Not covered here | ❌ In this microVM variant; ACRI is [blocked by the ACK SDK model](docs/ROADMAP.md) |
+| **Maturity** | Production-ready | Preview / pre-GA | Private preview | GA service; live-verified here (PUBLIC + VPC, V2, first run, fix round, label trigger — see [SUBSTRATES.md](docs/SUBSTRATES.md)) |
 
 Full comparison, benchmark timings, and the VMM capability matrix:
 **[docs/SUBSTRATES.md](docs/SUBSTRATES.md)**
@@ -182,7 +189,7 @@ Full comparison, benchmark timings, and the VMM capability matrix:
 | Doc | What's in it |
 |---|---|
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | The three layers, CRDs, and how the pipeline drives a sandbox |
-| [SUBSTRATES.md](docs/SUBSTRATES.md) | Kata vs Lambda MicroVM vs Nitro Sandbox; VMM capability matrix; benchmarks |
+| [SUBSTRATES.md](docs/SUBSTRATES.md) | Kata vs Lambda MicroVM vs Nitro Sandbox vs AgentCore Runtime; VMM capability matrix; benchmarks |
 | [DIAGRAMS.md](docs/DIAGRAMS.md) | Sequence and flow diagrams for every lifecycle |
 | [PREREQUISITES.md](docs/PREREQUISITES.md) | Accounts, quotas, region, GitHub setup, **cost estimate** |
 | [MANUAL-STEPS.md](docs/MANUAL-STEPS.md) | The few things not automated, and why each one cannot be |

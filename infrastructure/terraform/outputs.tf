@@ -23,6 +23,16 @@ output "vpc_id" {
   value       = module.vpc.vpc_id
 }
 
+output "private_subnet_ids" {
+  description = "Private subnet IDs for AgentCore Runtime VPC network mode"
+  value       = module.vpc.private_subnets
+}
+
+output "agentcore_security_group_id" {
+  description = "Egress-only security group ID for AgentCore Runtime (null if enable_agentcore_vpc=false)"
+  value       = one(aws_security_group.agentcore[*].id)
+}
+
 output "oidc_provider_arn" {
   description = "IAM OIDC provider ARN (for IRSA roles added by the substrate blueprints)"
   value       = module.eks.oidc_provider_arn
@@ -81,6 +91,7 @@ output "next_steps" {
       task kata          # add the Kata micro-VM substrate (clh + qemu + fc)
       task lambda        # add the AWS Lambda MicroVM substrate
       task nitro         # add the Nitro Sandbox substrate (needs enable_auto_mode=true)
+      task agentcore     # add AgentCore Runtime (Managed ACK + KRO, host image publish + V2 flip)
       task status        # watch ArgoCD applications reconcile
   EOT
 }

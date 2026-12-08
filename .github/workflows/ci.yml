@@ -59,25 +59,21 @@ jobs:
       - name: Vendored subchart archives match _shared
         run: task lint:deps
 
-  # The two checks above are cheap and catch the mistakes that actually happened
-  # while building this repo. This one guards the specific trap that the three
-  # example values trees are duplicated by design (a subchart's values are not
-  # visible to parent templates), so an edit to one must be made to all of them.
+  # Each example carries a copy of the shared values tree; keep the copies in
+  # sync on the keys they share. Logic lives in scripts/check-values-sync.sh so
+  # `task lint:values` runs the same check locally.
   values-in-sync:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: examples/_shared/values.yaml matches every defaults.yaml
+      # Put the verified release binary ahead of any runner-provided yq.
+      - name: Install yq v4.52.4
+        working-directory: ${{ runner.temp }}
         run: |
-          set -euo pipefail
-          fail=0
-          for ex in dark-factory-kata dark-factory-lambda dark-factory-nitro; do
-            if diff -q examples/_shared/values.yaml "examples/$ex/defaults.yaml" >/dev/null; then
-              echo "✓ examples/$ex/defaults.yaml in sync"
-            else
-              echo "✗ examples/$ex/defaults.yaml has drifted from examples/_shared/values.yaml:"
-              diff examples/_shared/values.yaml "examples/$ex/defaults.yaml" || true
-              fail=1
-            fi
-          done
-          exit $fail
+          curl -fsSLo yq_linux_amd64 https://github.com/mikefarah/yq/releases/download/v4.52.4/yq_linux_amd64
+          echo '0c4d965ea944b64b8fddaf7f27779ee3034e5693263786506ccd1c120f184e8c  yq_linux_amd64' | sha256sum --check
+          install -Dm755 yq_linux_amd64 "$RUNNER_TEMP/yq-bin/yq"
+          echo "$RUNNER_TEMP/yq-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/yq-bin/yq" --version
+      - name: examples/*/defaults.yaml match examples/_shared/values.yaml
+        run: scripts/check-values-sync.sh
