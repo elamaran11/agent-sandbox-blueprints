@@ -13,6 +13,21 @@ trigger:
     # LoadBalancer needs the AWS Load Balancer Controller on EKS 1.36+.
     serviceType: LoadBalancer
 
+# The EventSource and Sensor are in the shared chart. Keep its trigger settings
+# in sync with the parent chart and enable the DevOps result at both scopes.
+dark-factory-shared:
+  trigger:
+    argoEvents:
+      repositories:
+        - owner: your-org
+          names:
+            - your-sandbox-repo
+      webhookUrl: ""
+      serviceType: LoadBalancer
+  devopsAgent:
+    enabled: false
+    checkRunName: "aws-devops-agent/code-change-risk-analysis"  # reviews since 2026-11-17
+
 # The coder runs in a disposable AgentCore Runtime session (direct Bedrock).
 agentcore:
   region: us-west-2
@@ -27,20 +42,15 @@ agentcore:
 # disabling it here would remove Lambda's MicroVM RBAC rules.
 
 # ── Review agents ────────────────────────────────────────────────────────────
-# OFF by default: limited preview, and the Security Agent needs IAM you create.
-# Full setup steps: docs/MANUAL-STEPS.md §5.
+# The gates wait for the GitHub Apps when review.enabled is true. Setup: docs/MANUAL-STEPS.md §5.
 securityAgent:
   enabled: false
-  # Required when enabled — all account-specific, so keep them in values.yaml only:
-  # irsaRoleArn: arn:aws:iam::<acct>:role/<irsa-role>
-  # serviceRoleArn: arn:aws:iam::<acct>:role/service-role/<service-role>
-  # diffBucket: <diff-bucket>
-  # idcInstanceArn: arn:aws:sso:::instance/ssoins-...
-  blockLevel: medium      # findings at/above this severity block the merge gate
+  blockLevel: medium      # any finding fails dark-factory/security unless set to none
 
 devopsAgent:
   enabled: false
-  gate: check             # wait for the DevOps Agent App's check-run
+  gate: check             # wait for the DevOps Agent App's commit status
+  checkRunName: "aws-devops-agent/code-change-risk-analysis"  # reviews since 2026-11-17
 
 # ── Gates ────────────────────────────────────────────────────────────────────
 holdout:
