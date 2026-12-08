@@ -24,7 +24,9 @@ normalise() { # file  drop-keys...
   local file=$1; shift
   local expr='.'
   for k in "$@"; do expr+=" | del(.\"$k\")"; done
-  yq -o=json -P "$expr" "$file" | yq -o=json 'sort_keys(..)'
+  local json
+  json=$(yq -o=json -P "$expr" "$file") && printf '%s\n' "$json" | yq -o=json 'sort_keys(..)' \
+    || { echo "ERROR: cannot normalise $file" >&2; exit 2; }
 }
 
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
@@ -32,10 +34,9 @@ fail=0
 for ex in "${examples[@]}"; do
   drop=(agentcore dark-factory-shared)
   [ "$ex" = dark-factory-agentcore ] && drop+=(microvm)
-  if diff -u \
-       <(normalise "$shared" "${drop[@]}") \
-       <(normalise "examples/$ex/defaults.yaml" "${drop[@]}") \
-       > "$tmp/$ex.diff"; then
+  normalise "$shared" "${drop[@]}" > "$tmp/shared.json"
+  normalise "examples/$ex/defaults.yaml" "${drop[@]}" > "$tmp/example.json"
+  if diff -u "$tmp/shared.json" "$tmp/example.json" > "$tmp/$ex.diff"; then
     echo "✓ examples/$ex/defaults.yaml matches _shared on common keys"
   else
     echo "✗ examples/$ex/defaults.yaml differs from _shared:"
