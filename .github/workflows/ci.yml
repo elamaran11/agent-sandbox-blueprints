@@ -66,10 +66,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      # ubuntu-latest ships mikefarah yq v4 today; pin our own copy so a runner
-      # image change cannot turn this job into a silent no-op.
-      - uses: mikefarah/yq@v4.52.4
-      - name: examples/*/defaults.yaml match examples/_shared/values.yaml
+      # Put the verified release binary ahead of any runner-provided yq.
+      - name: Install yq v4.52.4
+        working-directory: ${{ runner.temp }}
         run: |
-          yq --version
-          scripts/check-values-sync.sh
+          curl -fsSLo yq_linux_amd64 https://github.com/mikefarah/yq/releases/download/v4.52.4/yq_linux_amd64
+          echo '0c4d965ea944b64b8fddaf7f27779ee3034e5693263786506ccd1c120f184e8c  yq_linux_amd64' | sha256sum --check
+          install -Dm755 yq_linux_amd64 "$RUNNER_TEMP/yq-bin/yq"
+          echo "$RUNNER_TEMP/yq-bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/yq-bin/yq" --version
+      - name: examples/*/defaults.yaml match examples/_shared/values.yaml
+        run: scripts/check-values-sync.sh
