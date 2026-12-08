@@ -263,6 +263,7 @@ tasks:
       - |
         set -euo pipefail
         export AGENTCORE_NETWORK_MODE='{{.AGENTCORE_NETWORK_MODE | default "PUBLIC"}}'
+        NETWORK_TF='{{.TF_DIR}}'
         source agentcore/network.sh
         WANT='{{.AGENTCORE_PLATFORM_VERSION | default "V2"}}'
         WANT_IMAGE='{{.AGENTCORE_IMAGE | default ""}}'
@@ -354,6 +355,7 @@ tasks:
           [ -n "$AGENTCORE_IMAGE_URI" ] || { echo 'ERROR: no AgentCore image; run task agentcore (or task agentcore-image)' >&2; exit 1; }
           [[ "$AGENTCORE_IMAGE_URI" =~ @sha256:[a-f0-9]{64}$ ]] || { echo 'ERROR: AGENTCORE_IMAGE must be an ECR digest-pinned URI (@sha256:...)' >&2; exit 1; }
           export AGENTCORE_NETWORK_MODE='{{.AGENTCORE_NETWORK_MODE | default "PUBLIC"}}'
+          NETWORK_TF="$PWD"
           source ../../agentcore/network.sh
           export AGENTCORE_SANDBOX='{{.AGENTCORE_SANDBOX}}'
           export AGENTCORE_NAMESPACE='{{.AGENTCORE_NAMESPACE}}'

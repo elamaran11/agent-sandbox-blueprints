@@ -7,7 +7,7 @@ AGENTCORE_SECURITY_GROUPS='[]'
 case "$AGENTCORE_NETWORK_MODE" in
   PUBLIC) ;;
   VPC)
-    NETWORK_TF="$(dirname "${BASH_SOURCE[0]}")/../infrastructure/terraform"
+    : "${NETWORK_TF:?set NETWORK_TF to the Terraform directory for VPC mode}"
     SUBNET_JSON="$(terraform -chdir="$NETWORK_TF" output -json private_subnet_ids)"
     SG="$(terraform -chdir="$NETWORK_TF" output -raw agentcore_security_group_id)"
     [ -n "$SG" ] && [ "$SG" != null ] && [ "$SG" != None ] || { echo 'ERROR: no AgentCore security group; enable_agentcore_vpc must be true' >&2; return 1; }
