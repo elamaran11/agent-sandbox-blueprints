@@ -215,30 +215,23 @@ anything else.
 
 ## 5. Set up the review agents (step by step)
 
-Two independent reviewers run **outside** the sandbox — the coder never grades its own
-work. Both are **off by default** (`enabled: false`) because they need account-level
-onboarding you must do once. The pipeline runs fine without them: the gate steps become
-no-ops and report success.
-
-> If a run shows `devops-gate Succeeded` but no `aws-devops-agent/...` check on the PR,
-> the agent was **disabled**, not broken. That is the no-op path — the single most
-> confusing thing about this pipeline.
+Both reviewers run outside the sandbox through their GitHub Apps. Use a private repo
+for this setup. `review.enabled` (default `true`) adds both gate steps on all four
+substrates. They wait in parallel after the coder opens the PR, even when
+`devopsAgent.enabled` and `securityAgent.enabled` are `false`. To skip both waits, set
+`review.enabled: false`.
 
 | | Reviews | Gates via | Verdict appears as |
 |---|---|---|---|
-| **DevOps Agent** (first) | broad release readiness | its GitHub App check-run | check `aws-devops-agent/release-readiness-review` |
-| **Security Agent** (second) | narrow, strict | AWS API polled by the pipeline | commit status `dark-factory/security` |
-
-Ordering is deliberate (the AI-DLC model): broad readiness first, then the strict
-security pass. A single consolidated verdict is written back so mixed signals cannot
-leave a PR ambiguous.
+| **AWS Ops Agent** (formerly AWS DevOps Agent) | Code Change Risk Analysis | `devops-gate` reads the PR head on GitHub | commit status `aws-devops-agent/code-change-risk-analysis` and inline findings |
+| **AWS Security Agent** (part of AWS Continuum) | code security review | `security-agent` reads the bot's review and comments on GitHub | bot findings or “No issues identified.” The pipeline posts `dark-factory/security` |
 
 ---
 
-### 5a. Create the Agent Space (shared by both agents)
+### 5a. Create the Ops Agent Space
 
-An **Agent Space** is the logical container defining an agent's access scope. Both
-agents live in one.
+AWS DevOps Agent became AWS Ops Agent on 2026-12-02. The CLI command is still
+`aws devops-agent`. Set up its Agent Space here. For the Security Agent, see §5d.
 
 1. **Create the space role** — the IAM role the DevOps Agent service principal assumes
    inside the space:
@@ -246,84 +239,86 @@ agents live in one.
 2. **Create the Agent Space** — name it, set the primary AWS account and operator
    access:
    [Creating an Agent Space](https://docs.aws.amazon.com/devopsagent/latest/userguide/getting-started-with-aws-devops-agent-creating-an-agent-space.html)
-   Use the same name you put in `securityAgent.spaceName` (default `dark-factory`).
-3. Verify it in the console per the "Verifying your Agent Space setup" section of that
-   page before continuing — a half-created space fails later in ways that look like
-   permissions problems.
+3. Verify the space as described on that page.
 
 ### 5b. Register GitHub, then connect the repo
 
-Two distinct steps, and the second is the one people miss:
+1. Register GitHub at the account level. Choose **App registration** and **Read and
+   write**. A personal access token registration has no webhooks for automatic reviews.
+2. Connect the private repo to the Agent Space. Under **Code Review and Automated
+   Testing**, turn on **Auto trigger change review**. The App then starts a review when a
+   PR opens or a new commit is pushed. Automatic reviews work only on private repos.
+   See [Connecting GitHub](https://docs.aws.amazon.com/devopsagent/latest/userguide/connecting-to-cicd-pipelines-connecting-github.html).
 
-1. **Account-level registration** — register your GitHub user / org / Enterprise Server
-   instance once for the account.
-2. **Connect the specific repo to the Agent Space**, and enable
-   **Code Review and Automated Testing** so pull requests trigger release-readiness
-   reviews:
-   [Connecting repositories to an Agent Space](https://docs.aws.amazon.com/devopsagent/latest/userguide/connecting-to-cicd-pipelines-connecting-github.html)
+Check the repo association:
 
-Account registration alone does **nothing** for a given repo — without the per-repo
-connection no check-run is ever posted, and `devops-gate` waits out its
-`waitSeconds` and fails with no explanation on the PR.
+```bash
+aws devops-agent list-associations --agent-space-id <id>
+aws devops-agent get-association --agent-space-id <id> --association-id <id>
+```
 
-> This connection cannot be scripted, and cannot be done from the sandbox: the coder VM
-> is credential-less with no browser and no Midway. That is why it is in this document
-> and not in Terraform.
+With AWS CLI 2.43.4, a missing `capabilities` field means automatic review is off.
+CLI 2.38.0 does not show the field. To list the association's webhooks, run
+`aws devops-agent list-webhooks --agent-space-id <id> --association-id <id>`.
 
 ### 5c. Enable the DevOps Agent
 
 ```yaml
 devopsAgent:
   enabled: true
-  gate: check            # wait for the App's check-run (default, native)
-  checkRunName: "aws-devops-agent/release-readiness-review"
-  waitSeconds: 900
-  clearVerdicts: ["Safe to Release", "Proceed with Caution"]
+  gate: check            # wait for the App's verdict on the PR head (default)
+  checkRunName: "aws-devops-agent/code-change-risk-analysis"
+  waitSeconds: 900       # timeout in seconds (default)
 ```
 
-`clearVerdicts` is what counts as a pass — any other verdict blocks the merge gate.
-`gate: label` is the fallback if you drive the review another way; the pipeline then
-waits for a coder-applied label instead of a check-run.
+In `check` mode, `devops-gate` polls GitHub for a check run or commit status that
+matches the `devopsAgent.checkContext` regex. The default regex already matches the
+new status name. On timeout the script exits 0 and writes nothing to the PR.
+The shipped `checkRunName` is still `aws-devops-agent/release-readiness-review`.
+For reviews since 2026-11-17, set `checkRunName` as shown above at both the top level
+and under `dark-factory-shared` in your example's local `values.yaml`. With
+`devopsAgent.enabled: true` at both scopes, the `status` and merge steps use that exact name.
+
+The App posts inline findings and no summary comment. Its commit status fails only
+when the recommended action is BLOCK. If the review itself fails, times out or is
+canceled, the status passes and the App asks for a manual review in a comment.
+See [Reviewing code changes](https://docs.aws.amazon.com/devopsagent/latest/userguide/code-change-risk-analysis-reviewing-code-changes.html).
 
 ### 5d. Enable the Security Agent
 
-This one needs AWS resources the blueprint does **not** create for you:
+1. [Create a GitHub integration](https://docs.aws.amazon.com/securityagent/latest/userguide/connect-github.html)
+   in the Security Agent console. This installs the `aws-security-agent` GitHub App.
+   Choose **Read and write**.
+2. [Enable code review](https://docs.aws.amazon.com/securityagent/latest/userguide/enable-code-review-scan.html)
+   in a Security Agent Space and connect the repo to that space.
+3. Turn on **Code review comments** for the repo. PR comments work only on private
+   repos. Draft PRs are skipped by default. See [Configure code review triggers](https://docs.aws.amazon.com/securityagent/latest/userguide/configure-code-review-triggers.html).
 
-| Value | What it is |
-|---|---|
-| `securityAgent.irsaRoleArn` | role the in-cluster review step assumes |
-| `securityAgent.serviceRoleArn` | role the agent service assumes (usually under `/service-role/`) |
-| `securityAgent.diffBucket` | S3 bucket the PR diff is staged into for review |
-| `securityAgent.idcInstanceArn` | `arn:aws:sso:::instance/ssoins-...` |
-| `securityAgent.secretName` | Secret holding the space + application IDs |
+To start a review by hand, post only `@AWS-Continuum-Pentesting review` in the PR's
+main conversation. **Code review comments** must be on. Look for the reply from
+`aws-security-agent[bot]`: “AWS Security Agent is reviewing your pull request and will
+post feedback shortly.” It then posts one review with findings in threaded comments,
+or the comment “No issues identified.” The App posts no check run. See
+[Review code findings in GitHub](https://docs.aws.amazon.com/securityagent/latest/userguide/review-code-findings-github.html).
 
-**Known gap:** OAP ships a PreSync Job that finds-or-creates the Agent Space and writes
-its IDs into that Secret. This blueprint does **not** port it, so create the Secret
-yourself after 5a:
+A Continuum code-scanning environment schedules scans of the whole repo and never
+comments on PRs. Check for the Security Agent Space and GitHub integration separately:
 
 ```bash
-kubectl create secret generic dark-factory-securityagent -n argo \
-  --from-literal=spaceId=<agent-space-id> \
-  --from-literal=appId=<application-id>
+aws securityagent list-agent-spaces
+aws securityagent list-integrations
 ```
 
-Then:
+The gate runs `security-wait.js`, which polls GitHub for the bot's verdict and calls
+no AWS API. If `securityAgent.pollTimeoutSeconds` expires (default 900), it writes
+`dark-factory/security` as `pending` with “security: AWS Security Agent review still
+in progress (timed out waiting)” and exits 0.
 
-```yaml
-securityAgent:
-  enabled: true
-  region: us-west-2
-  spaceName: dark-factory          # must match the space from 5a
-  irsaRoleArn: arn:aws:iam::<acct>:role/<irsa-role>
-  serviceRoleArn: arn:aws:iam::<acct>:role/service-role/<service-role>
-  diffBucket: <diff-bucket>
-  idcInstanceArn: arn:aws:sso:::instance/ssoins-...
-  blockLevel: medium               # findings at/above this severity block the gate
-  pollTimeoutSeconds: 900
-```
-
-Put all of it in the **gitignored** `examples/dark-factory-*/values.yaml` — never a
-committed file. These are account-specific and `task lint:leaks` will reject them.
+You do not need IAM roles, a diff bucket or a Secret with space IDs for this gate.
+It does not read `securityAgent.irsaRoleArn`. That value only annotates the workflow
+ServiceAccount when `securityAgent.enabled` is true. No template reads `securityAgent.serviceRoleArn`,
+`securityAgent.diffBucket`, `securityAgent.idcInstanceArn` or `securityAgent.secretName`.
+The chart ships `bootstrap-agentspace.sh` in a ConfigMap but never runs it.
 
 ### 5e. Verify a run really used both agents
 
@@ -331,7 +326,10 @@ committed file. These are account-specific and `task lint:leaks` will reject the
 gh pr checks <pr-number> --repo <org>/<repo>
 ```
 
-A run with both agents live looks like this (from a real PR on this blueprint):
+A `Succeeded` gate node in Argo means the wait finished. To verify the reviews, check
+the statuses on the PR head and the bot's review or comments. Reviews since 2026-11-17
+show `aws-devops-agent/code-change-risk-analysis` in place of the DevOps status in
+this earlier run:
 
 ```
 aws-devops-agent/release-readiness-review  pass   Release readiness review: change approved
@@ -351,10 +349,19 @@ aws-devops-agent/release-readiness-review  fail   Release readiness review: chan
 with a `critical` inline finding on the PR. That is the system working: two reviewers
 disagreeing is the point, and the Security Agent passed the same change.
 
+On a first run with no verdict on the PR, if the Security wait posts its timeout
+status and `status` runs, it updates the PR body: DevOps shows *not run* and
+Security shows *pending*. With the other gates green, the overall result is *pending*
+and the pipeline posts no consolidated review. The workflow can still report `Failed`
+after the wait. If it does, inspect the failed node. On approval, the
+separate merge workflow refuses a pending `dark-factory/security` on the PR head.
+It skips any required status that is missing, so a missing DevOps status does not stop the merge.
+
 ### 5f. When a verdict blocks
 
-Comment the finding on the PR and `df-iterate` re-runs the coder with it as a revision
-note. `iterate.maxIterations` (default 3) caps the loop so it cannot spin.
+Use the finding as the revision note for `df-iterate`. If a PR comment does not start
+the workflow, submit it directly as described in [ROADMAP gap 8](ROADMAP.md#8-comment--df-iterate-auto-trigger-fails-in-the-sensor).
+`iterate.maxIterations` (default 3) caps the loop so it cannot spin.
 
 > Requires `iterate.identityGuard: false` (the default) when the factory shares a PAT
 > with the repo owner — otherwise your own comment is read as the factory
@@ -401,8 +408,7 @@ the lifecycle.
 
 | Shared thing | Blueprint use | If the other stack deletes it |
 |---|---|---|
-| Security Agent IRSA role, service role, diff bucket | `dark-factory/security` gate | Gate breaks. Recreate them, or set `securityAgent.enabled: false` — the pipeline still runs |
-| Agent Space + repo connection | Both agent reviews | Redo [§5a–5b](#5a-create-the-agent-space-shared-by-both-agents). Account-level, not owned by any one cluster |
+| Agent Spaces + repo connections | Both agent reviews | Reconnect the repo for the [Ops Agent](#5a-create-the-ops-agent-space) and the [Security Agent](#5d-enable-the-security-agent) |
 | A `MicrovmImage` sharing a name | Lambda substrate | **Not exposed** — image/bucket/roles are keyed to the cluster name (see ROADMAP gap 5) |
 | ECR repos | Agent images | **Not exposed** — namespaced under `project_name` |
 

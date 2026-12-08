@@ -27,9 +27,11 @@ permissions, independent rate limits. The manifests only require a usable `token
 this is a credential swap, not a pipeline change.
 
 ### External review agents are not reproducible
-The AWS Security and DevOps reviewers are GitHub Apps tied to specific accounts, so they
-are off by default. The default gate set (hidden-scenario holdout + deploy test) works for
-everyone, but it is a weaker signal than a real security review.
+The AWS reviewers need GitHub App registration and a repo connection in each service.
+The chart cannot supply those. By default, the workflow waits for both Apps even if
+neither is installed. See [MANUAL-STEPS §5](MANUAL-STEPS.md#5-set-up-the-review-agents-step-by-step).
+The default gate set (hidden-scenario holdout + deploy test) works for everyone, but it
+is a weaker signal than a real security review.
 
 ### Lambda MicroVM is pre-GA
 Expect API changes. Resume-from-suspend is intermittently flaky and occasionally
@@ -98,13 +100,12 @@ get an NLB on EKS 1.36 — in-tree cloud LoadBalancer support is gone, so it sit
 **Fix:** install the **AWS Load Balancer Controller** as a platform addon. The
 `dark-factory-webhook` Service is already in the chart and will resolve once it exists.
 
-### 2. Security Agent space IDs must be seeded by hand
+### 2. Security Agent setup is manual
 
-OAP ships a PreSync Job that finds-or-creates the Agent Space and writes its IDs into a
-Secret. This blueprint does not port it, so `securityAgent.secretName` must exist before
-enabling the agent. Documented with the `kubectl` in [MANUAL-STEPS §5d](MANUAL-STEPS.md).
-
-**Fix:** port that Job, or replace it with a Terraform-managed lookup.
+The chart includes `bootstrap-agentspace.sh` but has no Job that runs it. The PR gate
+reads the GitHub bot's review and comments. It does not need a Secret with space IDs.
+Set up the GitHub integration, connect the repo to a Security Agent Space with code
+review enabled, and turn on **Code review comments** ([MANUAL-STEPS §5d](MANUAL-STEPS.md#5d-enable-the-security-agent)).
 
 ### 3. `deploy-test` runs despite `enabled: false`
 
@@ -113,13 +114,22 @@ and Terraform creates no ECR repo for one), yet it executed on a run and posted
 `dark-factory/deploy-test`. Harmless when it passes; misleading when it fails. **Root
 cause not established** — do not assume the flag works.
 
-### 4. Review flags can fail a workflow after a successful PR
+### 4. Unexplained `Failed` phase after review waits
 
 The review master switch (`review.enabled`) controls whether the DevOps and Security
-review DAG tasks exist; `devopsAgent.enabled` and `securityAgent.enabled` do not remove
-those tasks. With `review.enabled=true` but both Apps absent, `devops-gate` waits
-`devopsAgent.waitSeconds` (15 minutes) for a check-run that cannot arrive, then the
-workflow can report `Failed` after a good PR. Disable `review.enabled` in local
+review DAG tasks exist. `devopsAgent.enabled` and `securityAgent.enabled` do not remove
+those tasks. When neither App reports, both scripts wait out their timeouts (15 minutes
+by default) and exit 0. `devops-gate` writes nothing to the PR. `dark-factory/security`
+stays `pending`, which blocks the merge workflow on approval.
+
+The workflow can report `Failed` after a good PR, as an AgentCore run did in early
+October 2026. **Root cause not established.** Argo sets the `devops-gate` node deadline
+to `devopsAgent.waitSeconds + 60` seconds and the `security-agent` node deadline to
+`securityAgent.pollTimeoutSeconds + 300` seconds. Whether pod start time can push the
+DevOps node past its deadline was not tested. On 2026-11-06 the gate pods of two
+AgentCore runs exited 0 after about 15 minutes.
+
+Disable `review.enabled` in local
 `values.yaml` until both Apps are installed. A workflow's phase is not a PR verdict:
 check the PR head's implementation and gate statuses separately.
 

@@ -129,7 +129,8 @@ holdout:
 #      misuse, dependency risk). TWO paths, both run: (a) GitHub App → inline
 #      aws-security-agent[bot] findings; (b) headless API — clone → stage
 #      {src,diff} in S3 → create-code-review → start-job → list-findings via the
-#      workflow's IRSA role. Setup: docs/dark-factory/AGENT-INSTALL.md.
+#      workflow's IRSA role. Setup: docs/MANUAL-STEPS.md section 5.
+#      (The shipped templates run only the GitHub App path.)
 review:
   enabled: true
   # The label the DevOps clear-gate applies; the Security Agent step only runs
@@ -201,7 +202,7 @@ securityAgent:
   # ── AWS Security Agent GitHub App (inline bot findings — ADDITIVE) ──────────
   # The headless S3-diff path above stays running. This ADDS the aws-security-agent
   # GitHub App (AWSHobbesSecureCode) which — once installed on the repo (one-time
-  # console OAuth, see docs/dark-factory/AGENT-INSTALL.md) — auto-reviews every PR
+  # console OAuth, see docs/MANUAL-STEPS.md section 5) — auto-reviews every PR
   # and posts INLINE findings as `aws-security-agent [Bot]`, exactly like the
   # DevOps Agent App. The App bot's inline review + the headless dark-factory/
   # security commit status both run; the pipeline no longer posts its own relay
