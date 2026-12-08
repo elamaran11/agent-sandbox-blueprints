@@ -18,12 +18,10 @@ depends on whether those external Apps are installed in the target repository.
   pod on a self-managed nested-virt EKS node group.
 - **Lambda MicroVM substrate — AWS Lambda MicroVM** (pre-GA): the agent runs in a Firecracker MicroVM
   provisioned via the `lambdamicrovms` ACK controller, driven by a bridge pod.
-- **Nitro Sandbox substrate — EKS Pod Isolation** (private preview): the agent runs in
-  a Nitro-isolated microVM on an Auto Mode node, selected by its RuntimeClass.
 - **AgentCore Runtime substrate — microVM compute**: the agent runs in a
   disposable AgentCore session provisioned by an ACK `AgentRuntime` through KRO.
 
-All four run the **same `dark-factory-coder`** (same `entrypoint.js`), produce the same kind of
+The three compared in the tables run the **same `dark-factory-coder`** (same `entrypoint.js`), produce the same kind of
 PR, and go through the **same review gates** (AWS DevOps Agent + AWS Security Agent). The only
 difference is *where the agent executes* and *how it's provisioned*.
 
@@ -31,19 +29,19 @@ difference is *where the agent executes* and *how it's provisioned*.
 
 ## TL;DR
 
-| | Kata micro-VM | Lambda MicroVM | Nitro Sandbox | AgentCore Runtime (microVM compute) |
-|---|---|---|---|---|
-| **Workflow** | `df-run` (certified) | `df-run-lambda` (separate, MicroVM-native) | `df-run-nitro` (Nitro pool) | `df-run-agentcore` (live-verified in PUBLIC and VPC modes) |
-| **Provisioning** | pre-warmed pool → **instant claim** | **RunMicrovm cold-start per session** (~90s) | Fresh sandbox for env-injecting claims; [measured starts below](#nitro-sandbox-private-preview) | ACK + KRO create one runtime; a V2 PUBLIC → VPC update took ~9m25s to READY; snapshot restores on fresh sessions |
-| **Time to first PR** (from label) | ~**2 min** | ~**2.5 min** | Not benchmarked here | VPC issue #9: **2 min** (different issue; not a controlled comparison) |
-| **LLM path** | Bifrost gateway (in-cluster) + Langfuse traces | **Bedrock-direct** (exec role) — no cluster network | Bifrost gateway (in-cluster) + Langfuse traces | **Bedrock-direct** (runtime execution role), in PUBLIC or VPC mode |
-| **Scale-to-zero when idle** | ❌ node pool runs continuously | ✅ **suspend-to-zero** between PR and merge | Empty nodes go after 10 min; a warm spare keeps one running | Session stops after coder; runtime remains available for later sessions |
-| **Fix-round mechanic** | fresh pod each round | **resume the SAME suspended VM** (warm); recreate if the pre-GA resume fails | Fresh sandbox from the Nitro pool each round | New session each round; GitHub holds branch and review state |
-| **Infra to manage** | nested-virt node group (Karpenter/MNG) | none — serverless MicroVMs | Auto Mode NodePool; nothing installed on the node | Managed ACK, one KRO runtime; no agent node pool |
-| **Observability** | native `kubectl logs` | custom `/logs` HTTP endpoint (no runtime CloudWatch) | Native `kubectl logs` | AgentCore runtime CloudWatch logs |
-| **Maturity** | production-ready today | pre-GA (preview) — pilot-grade | Private preview | PUBLIC/VPC and V2 live-verified; operational cleanup needs care |
-| **Limits** | Node pool and pod configuration | Service quotas | 20 sandbox slots per node; requests size the microVM | Factory reports 2 vCPU / 8 GB RAM / ~8 GB disk (not measured here) |
-| **When to pick** | In-cluster access and persistent workspaces | Serverless with suspend/resume | Kubernetes-native isolation without nested virtualization | Disposable rounds and direct Bedrock; no retained workspace |
+| | Kata micro-VM | Lambda MicroVM | AgentCore Runtime (microVM compute) |
+|---|---|---|---|
+| **Workflow** | `df-run` (certified) | `df-run-lambda` (separate, MicroVM-native) | `df-run-agentcore` (live-verified in PUBLIC and VPC modes) |
+| **Provisioning** | pre-warmed pool → **instant claim** | **RunMicrovm cold-start per session** (~90s) | ACK + KRO create one runtime; a V2 PUBLIC → VPC update took ~9m25s to READY; snapshot restores on fresh sessions |
+| **Time to first PR** (from label) | ~**2 min** | ~**2.5 min** | VPC issue #9: **2 min** (different issue; not a controlled comparison) |
+| **LLM path** | Bifrost gateway (in-cluster) + Langfuse traces | **Bedrock-direct** (exec role) — no cluster network | **Bedrock-direct** (runtime execution role), in PUBLIC or VPC mode |
+| **Scale-to-zero when idle** | ❌ node pool runs continuously | ✅ **suspend-to-zero** between PR and merge | Session stops after coder; runtime remains available for later sessions |
+| **Fix-round mechanic** | fresh pod each round | **resume the SAME suspended VM** (warm); recreate if the pre-GA resume fails | New session each round; GitHub holds branch and review state |
+| **Infra to manage** | nested-virt node group (Karpenter/MNG) | none — serverless MicroVMs | Managed ACK, one KRO runtime; no agent node pool |
+| **Observability** | native `kubectl logs` | custom `/logs` HTTP endpoint (no runtime CloudWatch) | AgentCore runtime CloudWatch logs |
+| **Maturity** | production-ready today | pre-GA (preview) — pilot-grade | PUBLIC/VPC and V2 live-verified; operational cleanup needs care |
+| **Limits** | Node pool and pod configuration | Service quotas | Factory reports 2 vCPU / 8 GB RAM / ~8 GB disk (not measured here) |
+| **When to pick** | In-cluster access and persistent workspaces | Serverless with suspend/resume | Disposable rounds and direct Bedrock; no retained workspace |
 
 **Bottom line:** at small scale the two feel equivalent (the LLM coding step ~2–4 min and the
 external review agents ~8–15 min take most of the total time on *both*). The Lambda substrate's advantage
@@ -84,11 +82,11 @@ for the entire multi-minute review window — that idle time is free on Lambda, 
 
 ## Where the logs are
 
-| What | Kata (Kata substrate) | Lambda (Lambda MicroVM substrate) | Nitro Sandbox | AgentCore Runtime |
-| --- | --- | --- | --- | --- |
-| Pipeline steps | Argo UI (`/argo-workflows`) or `kubectl logs -n argo <pod>` | **same** | **same** | **same** |
-| Coder output | `kubectl logs -n agent-sandbox-system df-issue-<id>` (native) | **`GET https://<vm-endpoint>/logs`** with an auth token (runtime CloudWatch routing is unreliable on the pre-GA runtime, so the hook-server captures coder stdout to a file + serves it) | Native `kubectl logs` | CloudWatch `/aws/bedrock-agentcore/runtimes/` |
-| Image build | n/a (normal ECR image) | CloudWatch `/aws/lambda/microvms/coder-image` | n/a (normal ECR image) | ECR `repo@sha256:...` from `task agentcore-image` |
+| What | Kata (Kata substrate) | Lambda (Lambda MicroVM substrate) | AgentCore Runtime |
+| --- | --- | --- | --- |
+| Pipeline steps | Argo UI (`/argo-workflows`) or `kubectl logs -n argo <pod>` | **same** | **same** |
+| Coder output | `kubectl logs -n agent-sandbox-system df-issue-<id>` (native) | **`GET https://<vm-endpoint>/logs`** with an auth token (runtime CloudWatch routing is unreliable on the pre-GA runtime, so the hook-server captures coder stdout to a file + serves it) | CloudWatch `/aws/bedrock-agentcore/runtimes/` |
+| Image build | n/a (normal ECR image) | CloudWatch `/aws/lambda/microvms/coder-image` | ECR `repo@sha256:...` from `task agentcore-image` |
 
 ---
 

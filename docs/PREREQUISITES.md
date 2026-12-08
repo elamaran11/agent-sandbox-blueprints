@@ -37,6 +37,8 @@ the runtime execution role does not need EC2 ENI actions. Private subnets
 need NAT egress to reach GitHub, Bedrock, and ECR in this blueprint. After a
 switch back to PUBLIC, AWS-managed ENIs can hold the security group for up to
 eight hours; defer the targeted Terraform SG removal until they disappear.
+To use a Region other than the verified `us-west-2`, set `agentcore.region` in the
+substrate and example charts to match Task's `REGION`.
 
 ### EKS Managed capabilities
 

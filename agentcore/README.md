@@ -29,6 +29,8 @@ Managed ACK capability on the cluster ships the `bedrockagentcorecontrol` CRDs
 (`kubectl get crd agentruntimes.bedrockagentcorecontrol.services.k8s.aws`). Build the shared coder image
 for **linux/arm64** before building this wrapper. AgentCore V2 is available in
 `us-east-1`, `us-east-2`, `us-west-2`, `eu-west-1`, and `ap-northeast-1`.
+To use a Region other than the verified `us-west-2`, set `agentcore.region` in the
+substrate and example charts to match Task's `REGION`.
 
 `task agentcore` does this for you (it runs `task agentcore-image` when
 `AGENTCORE_IMAGE` is unset and records the digest in `agentcore/.image-uri`).

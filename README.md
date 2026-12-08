@@ -140,7 +140,7 @@ task up          # terraform apply → EKS + Karpenter + Managed ArgoCD/ACK/KRO,
 task kata        # nested-virt Karpenter pools + kata-deploy (clh/qemu/fc) + sandbox templates
 task lambda      # lambdamicrovms ACK controller + KRO graph + hook-server image + shim bridge
 task nitro       # Auto Mode NodePool + pod isolation RuntimeClasses + sandbox templates
-task agentcore   # Managed ACK + KRO runtime, V2 flip; builds + pushes the arm64 host image on first run
+task agentcore   # Managed ACK + KRO runtime, V2 flip; builds + pushes the arm64 host image whenever AGENTCORE_IMAGE is unset
 ```
 
 `task nitro` needs `enable_auto_mode = true` in `terraform.tfvars` and an account enabled
