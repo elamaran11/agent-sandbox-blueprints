@@ -10,4 +10,4 @@ version: 0.1.0
 # NOTE: values.yaml here carries the full pipeline defaults inherited from the
 # upstream implementation, so every template reference resolves. Each example
 # chart also ships defaults.yaml with the same tree, because a subchart's values
-# are NOT visible to the parent chart's own templates (df-run / df-run-lambda / df-run-nitro).
+# are NOT visible to the parent chart's own templates (df-run / df-run-lambda / df-run-nitro / df-run-agentcore).

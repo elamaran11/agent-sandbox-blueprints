@@ -91,6 +91,7 @@ output "next_steps" {
       task kata          # add the Kata micro-VM substrate (clh + qemu + fc)
       task lambda        # add the AWS Lambda MicroVM substrate
       task nitro         # add the Nitro Sandbox substrate (needs enable_auto_mode=true)
+      task agentcore     # add AgentCore Runtime (Managed ACK + KRO, host image publish + V2 flip)
       task status        # watch ArgoCD applications reconcile
   EOT
 }

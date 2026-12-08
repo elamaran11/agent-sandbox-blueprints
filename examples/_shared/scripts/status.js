@@ -20,7 +20,7 @@ const MAX_ITERATIONS = parseInt(process.env.MAX_ITERATIONS || "3", 10);
 const ISSUE_NUMBER = process.env.ISSUE_NUMBER || "";
 const BASE_BRANCH = process.env.BASE_BRANCH || "main";
 const TRIGGER_LABEL = process.env.TRIGGER_LABEL || "dark-factory";
-// Where the coder ran, for the verdict comment. Same label map as fix-round routing.
+// Where the coder ran, for the verdict comment. Same labels as fix-round routing.
 const SUBSTRATE_BY_LABEL = {
   "dark-factory": "Kata micro-VM",
   "darkfactory-lambda": "Lambda MicroVM",
@@ -364,9 +364,9 @@ async function maybeAutoFix(pr, ctx) {
     for (const l of cur) await api("DELETE", `/repos/${REPO}/issues/${pr.number}/labels/${encodeURIComponent(ITER + l)}`).catch(() => {});
     await api("POST", `/repos/${REPO}/issues/${pr.number}/labels`, { labels: [`${ITER}${next}`] }).catch(() => {});
 
-    // Same substrate routing as iterate.js: a fix round must claim from the pool the
-    // PR came from, not always the Kata one.
-    const wfTemplate = { "darkfactory-lambda": "df-run-lambda", "darkfactory-nitro": "df-run-nitro" }[TRIGGER_LABEL] || "df-run";
+    // Same substrate routing as iterate.js: a fix round must use the substrate the
+    // PR came from.
+    const wfTemplate = { "darkfactory-lambda": "df-run-lambda", "darkfactory-nitro": "df-run-nitro", "darkfactory-agentcore": "df-run-agentcore" }[TRIGGER_LABEL] || "df-run";
     const wf = {
       apiVersion: "argoproj.io/v1alpha1", kind: "Workflow",
       metadata: { name: `${wfTemplate}-${ISSUE_NUMBER}-fix${next}`, namespace: ARGO_NAMESPACE },
