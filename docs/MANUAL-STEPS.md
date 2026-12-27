@@ -263,21 +263,35 @@ CLI 2.38.0 does not show the field. To list the association's webhooks, run
 
 ### 5c. Enable the DevOps Agent
 
+Set `enabled` and `gate` in both `devopsAgent` blocks of your example's local
+`values.yaml`. The gate and `status` steps read the top-level block. The merge step is in
+the shared subchart, so it reads only the block under `dark-factory-shared`.
+
 ```yaml
+dark-factory-shared:
+  devopsAgent:
+    enabled: true
+    gate: check          # same value as below
 devopsAgent:
   enabled: true
   gate: check            # wait for the App's verdict on the PR head (default)
-  checkRunName: "aws-devops-agent/code-change-risk-analysis"
   waitSeconds: 900       # timeout in seconds (default)
 ```
 
 In `check` mode, `devops-gate` polls GitHub for a check run or commit status that
-matches the `devopsAgent.checkContext` regex. The default regex already matches the
-new status name. On timeout the script exits 0 and writes nothing to the PR.
-The shipped `checkRunName` is still `aws-devops-agent/release-readiness-review`.
-For reviews since 2026-11-17, set `checkRunName` as shown above at both the top level
-and under `dark-factory-shared` in your example's local `values.yaml`. With
-`devopsAgent.enabled: true` at both scopes, the `status` and merge steps use that exact name.
+matches the `devopsAgent.checkContext` regex. On timeout the script exits 0 and writes
+nothing to the PR.
+
+The `status` and merge steps look for the exact name in `devopsAgent.checkRunName`. The
+default is `aws-devops-agent/code-change-risk-analysis`, the name used since 2026-11-17.
+If your `values.yaml` still sets the earlier name,
+`aws-devops-agent/release-readiness-review`, remove that line. To use another name, set
+it in both blocks.
+
+In `check` mode the merge step refuses a PR when that check failed, is pending or is
+missing from the PR head. When it is missing, the log names the check it looked for. After
+the check passes, approve the PR again to retry the merge. In `label` mode the merge step
+reads the coder's `dark-factory/devops` status instead, and does not refuse if it is missing.
 
 The App posts inline findings and no summary comment. Its commit status fails only
 when the recommended action is BLOCK. If the review itself fails, times out or is
@@ -354,8 +368,10 @@ status and `status` runs, it updates the PR body: DevOps shows *not run* and
 Security shows *pending*. With the other gates green, the overall result is *pending*
 and the pipeline posts no consolidated review. The workflow can still report `Failed`
 after the wait. If it does, inspect the failed node. On approval, the
-separate merge workflow refuses a pending `dark-factory/security` on the PR head.
-It skips any required status that is missing, so a missing DevOps status does not stop the merge.
+separate merge workflow refuses a pending `dark-factory/security` on the PR head. With
+the DevOps Agent on in `check` mode, it also refuses when the DevOps check is missing. It
+skips a missing `dark-factory/security` or `dark-factory/holdout`, because those are
+absent when their gate is off.
 
 ### 5f. When a verdict blocks
 
