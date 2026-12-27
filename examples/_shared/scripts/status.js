@@ -57,21 +57,29 @@ function api(method, path, body) {
 const MARKER = "<!-- dark-factory:status -->";
 const icon = (s) => (s === "success" ? "✅" : s === "failure" || s === "error" ? "❌" : s === "pending" ? "⏳" : "⬜");
 
-// How many findings an agent bot reported: its declared count, else its inline
-// comments, else 0 if it says it is clean, else null (no verdict in this text).
+// How many problems an agent bot reported: its declared count, else its inline
+// comments, else "unclear" if it reports some without a readable count, else 0 if it
+// says it is clean, else null (no verdict in this text). A non-zero count of findings,
+// issues or vulnerabilities always outranks clean wording such as "looks good".
 // Per-severity counts are summed, so "0 high ... and 2 medium ..." is 2, not 0.
 // Keep this function identical in merge.js, security-wait.js and status.js: each
 // script is mounted on its own, so they cannot share a module.
 function countFindings(text, inline) {
   const t = (text || "").toLowerCase().replace(/[*_`[\]]/g, "");
-  const nums = (re) => [...t.matchAll(re)].map((m) => parseInt(m[1], 10));
-  const totals = nums(/\b(\d+)[ \t]+(?:(?!(?:no|zero|without|files?|lines?)\b)[a-z-]+,?[ \t]+){0,4}findings?\b/g);
-  const bySeverity = /\bfindings?\b/.test(t)
-    ? nums(/\b(\d+)[ \t]+(?:critical|high|medium|low|informational)\b(?!-(?!severity))/g) : [];
+  // The lookaheads skip coverage wording: "top 10 vulnerabilities", "8 issue types".
+  const noun = "(?:findings?|issues?|vulnerabilit(?:y|ies))\\b(?! (?:categor|class|type))";
+  const words = "[ \\t]+(?:(?!(?:no|zero|without|files?|lines?)\\b)[a-z-]+,?[ \\t]+){0,4}";
+  const severity = "(?:critical|high|medium|low|informational)";
+  const nums = (re) => [...t.matchAll(new RegExp(re, "gm"))].map((m) => parseInt(m[1], 10));
+  const totals = nums(`(?<!top )\\b(\\d+)\\+?${words}${noun}`);
+  const bySeverity = new RegExp(noun).test(t)
+    ? nums(`\\b(\\d+)[ \\t]+${severity}(?=-severity|[ \\t]*(?:$|[,;.:)|]|and\\b|or\\b|severity|${noun}))`) : [];
   const declared = Math.max(0, ...totals, bySeverity.reduce((a, b) => a + b, 0));
   if (declared > 0) return declared;
   if (inline > 0) return inline;
-  const clean = /no (issues identified|findings|security issues)|no issues were|looks good|lgtm/.test(t);
+  const some = "(?:one|two|three|four|five|six|seven|eight|nine|ten|several|multiple|many|some|few|(?:found|identified|detected) an?)";
+  if (new RegExp(`\\b${some}${words}${noun}|\\b(?:${noun}|${severity})[ \\t]*[:=(][ \\t]*0*[1-9]`).test(t)) return "unclear";
+  const clean = /no (issues identified|findings(?! (were )?suppressed)|security issues)|no issues were|looks good|lgtm/.test(t);
   return clean || totals.length || bySeverity.length ? 0 : null;
 }
 
@@ -157,6 +165,7 @@ async function main() {
   const parseAgentVerdict = (body, inlineFindings) => {
     if (/is reviewing|will post feedback|analysis in progress/i.test(body || "") && countFindings(body, 0) === null) return { state: "pending", desc: "review in progress", n: null };
     const n = countFindings(body, inlineFindings);
+    if (n === "unclear") return { state: "pending", desc: "reports problems, count unclear — read the review", n: null };
     if (n > 0) return { state: "failure", desc: `${n} finding(s) — changes requested`, n };
     if (n === 0) return { state: "success", desc: "no findings", n: 0 };
     return null; // no usable bot signal
