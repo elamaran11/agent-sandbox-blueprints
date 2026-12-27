@@ -116,11 +116,11 @@ cause not established** — do not assume the flag works.
 
 ### 4. Unexplained `Failed` phase after review waits
 
-The review master switch (`review.enabled`) controls whether the DevOps and Security
-review DAG tasks exist. `devopsAgent.enabled` and `securityAgent.enabled` do not remove
-those tasks. When neither App reports, both scripts wait out their timeouts (15 minutes
-by default) and exit 0. `devops-gate` writes nothing to the PR. `dark-factory/security`
-stays `pending`, which blocks the merge workflow on approval.
+A review DAG task exists only when `review.enabled` and that agent's own flag
+(`devopsAgent.enabled` or `securityAgent.enabled`) are both true. When an enabled agent's
+App does not report, its script waits out the timeout (15 minutes by default) and exits
+0. `devops-gate` writes nothing to the PR. `dark-factory/security` stays `pending`, which
+blocks the merge workflow on approval.
 
 The workflow can report `Failed` after a good PR, as an AgentCore run did in early
 October 2026. **Root cause not established.** Argo sets the `devops-gate` node deadline
@@ -129,8 +129,7 @@ to `devopsAgent.waitSeconds + 60` seconds and the `security-agent` node deadline
 DevOps node past its deadline was not tested. On 2026-11-06 the gate pods of two
 AgentCore runs exited 0 after about 15 minutes.
 
-Disable `review.enabled` in local
-`values.yaml` until both Apps are installed. A workflow's phase is not a PR verdict:
+Leave each agent's flag off until its App is installed. A workflow's phase is not a PR verdict:
 check the PR head's implementation and gate statuses separately.
 
 ### 5. MicrovmImage names are scoped per cluster to avoid collisions

@@ -42,7 +42,7 @@ agentcore:
 # disabling it here would remove Lambda's MicroVM RBAC rules.
 
 # ── Review agents ────────────────────────────────────────────────────────────
-# The gates wait for the GitHub Apps when review.enabled is true. Setup: docs/MANUAL-STEPS.md §5.
+# Each gate runs only when its agent is enabled here and its App is installed. Setup: docs/MANUAL-STEPS.md §5.
 securityAgent:
   enabled: false
   blockLevel: medium      # any finding fails dark-factory/security unless set to none

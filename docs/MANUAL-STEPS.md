@@ -216,10 +216,12 @@ anything else.
 ## 5. Set up the review agents (step by step)
 
 Both reviewers run outside the sandbox through their GitHub Apps. Use a private repo
-for this setup. `review.enabled` (default `true`) adds both gate steps on all four
-substrates. They wait in parallel after the coder opens the PR, even when
-`devopsAgent.enabled` and `securityAgent.enabled` are `false`. To skip both waits, set
-`review.enabled: false`.
+for this setup. Each gate step runs only when `review.enabled` (default `true`) and that
+agent's own flag are both `true`: `devopsAgent.enabled` for `devops-gate`,
+`securityAgent.enabled` for `security-agent`. Both flags default to `false`. After you
+install an App, set its flag at the top level and under `dark-factory-shared` in your
+example's local `values.yaml`. Enabled gates wait in parallel after the coder opens the
+PR. To turn both off at once, set `review.enabled: false`.
 
 | | Reviews | Gates via | Verdict appears as |
 |---|---|---|---|
