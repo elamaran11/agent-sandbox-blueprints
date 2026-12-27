@@ -10,6 +10,9 @@ const fs = require("fs"), path = require("path");
 if (process.env.FAKE_GITHUB) {
   const { EventEmitter } = require("events");
   const routes = JSON.parse(process.env.FAKE_GITHUB);
+  // security-wait.js sleeps 15 s between polls; shrink that so the timeout cases are quick.
+  const realTimeout = setTimeout;
+  global.setTimeout = (fn, ms) => realTimeout(fn, ms / 50);
   require("https").request = (opts, cb) => {
     const req = new EventEmitter();
     let sent = "";
@@ -82,9 +85,18 @@ test("label mode: no App check still merges", () => merges({ statuses: { ...IMPL
 test("label mode: no DevOps status at all still merges", () => merges({ statuses: IMPL }, LABEL));
 test("label mode: a block from the coder's plugin refuses", () => refuses({ statuses: { ...IMPL, "dark-factory/devops": "failure" } }, LABEL, /devops=failure/));
 test("all gates off merges, and the commit message claims only what ran", () => {
-  const r = merges({ statuses: IMPL }, { REQUIRE_DEVOPS: "false", REQUIRE_SECURITY: "true", SECURITY_CHECK: "" });
+  const r = merges({ statuses: IMPL }, { REQUIRE_DEVOPS: "false", REQUIRE_SECURITY: "false" });
   assert.doesNotMatch(r.writes.find((w) => w.path.endsWith("/merge")).body.commit_message, /holdout|security|devops/i);
 });
+
+const SECURITY = { REQUIRE_DEVOPS: "false", REQUIRE_SECURITY: "true", SECURITY_CHECK: "" };
+test("Security on: a missing status refuses and names it", () => refuses({ statuses: IMPL }, SECURITY, /"dark-factory\/security" is not on/));
+test("Security on: a pass merges, a pending or failed status refuses", () => {
+  merges({ statuses: { ...IMPL, "dark-factory/security": "success" } }, SECURITY);
+  for (const s of ["pending", "failure"]) refuses({ statuses: { ...IMPL, "dark-factory/security": s } }, SECURITY, new RegExp(`security=${s}`));
+});
+test("Security on with its own check name: that check is required too", () =>
+  refuses({ statuses: { ...IMPL, "dark-factory/security": "success" } }, { ...SECURITY, SECURITY_CHECK: "sec/check" }, /"sec\/check" is not on/));
 
 // ── The three finding parsers agree ──────────────────────────────────────────
 const TEXTS = [
@@ -95,7 +107,14 @@ const TEXTS = [
   ["2 critical and 0 high findings", 2],
   ["2 medium-severity findings", 2],
   ["1 finding", 1],
+  ["Found 2 vulnerabilities. The rest looks good.", 2],
+  ["1 issue found; no findings suppressed", 1],
+  ["Found 2 security issues", 2],
   ["0 findings", 0],
+  ["No issues identified.", 0],
+  ["0 issues, 0 vulnerabilities", 0],
+  ["Checked the OWASP Top 10 vulnerabilities. No issues identified.", 0],
+  ["Checked 8 vulnerability classes and 3 high traffic paths. No issues identified.", 0],
   ["0 high severity findings and 0 medium severity findings", 0],
   ["Reviewed 12 files with no findings", 0],
   ["Review of PR 12\n\nFindings: none. No issues identified.", 0],
@@ -110,6 +129,15 @@ for (const [text, n] of TEXTS) {
       n ? ["failure", `security: ${n} finding(s)`] : ["success", "security: no findings"]);
     const s = run("status.js", gh).writes[0].body.body;
     assert.match(s, n ? new RegExp(`Security review.*${n} finding\\(s\\)`) : /✅ \*\*Security review.*no findings/);
+  });
+}
+for (const text of ["Two issues were found. The rest looks good.", "Findings: 3. LGTM otherwise.", "High: 2, Medium: 1. Looks good.",
+  "Several vulnerabilities; no findings suppressed", "Found a vulnerability. Otherwise looks good."]) {
+  test(`count unclear is never clean: ${JSON.stringify(text)}`, () => {
+    const gh = { statuses: IMPL, reviews: [review(SEC, text)] };
+    refuses(gh, DEVOPS_OFF, /count unclear/);
+    assert.strictEqual(run("security-wait.js", gh).writes[0].body.state, "pending");
+    assert.match(run("status.js", gh).writes[0].body.body, /⏳ \*\*Security review.*count unclear/);
   });
 }
 test("inline comments outrank clean wording in all three scripts", () => {
@@ -180,32 +208,48 @@ function render(ex, edit) {
   const envOf = (tmpl) => {
     const doc = p.stdout.split(/^---$/m).find((d) => tmpl.test(d) && /kind: WorkflowTemplate/.test(d));
     assert(doc, `no template ${tmpl}`);
-    return Object.fromEntries([...doc.matchAll(/- name: (DEVOPS_CHECK|REQUIRE_DEVOPS|GATE_MODE)\n\s+value: "(.*)"/g)].map((m) => [m[1], m[2]]));
+    return Object.fromEntries([...doc.matchAll(/- name: (DEVOPS_CHECK|REQUIRE_DEVOPS|REQUIRE_SECURITY|SECURITY_CHECK|GATE_MODE)\n\s+value: "(.*)"/g)].map((m) => [m[1], m[2]]));
   };
-  return { merge: envOf(/^  name: df-merge-teardown$/m), run: envOf(/^  name: df-run(-\w+)?$/m) };
+  return { out: p.stdout, merge: envOf(/^  name: df-merge-teardown$/m), run: envOf(/^  name: df-run(-\w+)?$/m) };
 }
-const on = (t) => {
+// Flip a switch wherever values.example.yaml shows it, which must be at both scopes.
+const flip = (key, from, to) => (t) => {
   let blocks = 0;
-  const out = t.replace(/(devopsAgent:.*\n\s+enabled: )false/g, (_, a) => (blocks++, `${a}true`));
-  assert.strictEqual(blocks, 2, "values.example.yaml must show devopsAgent at both scopes");
+  const out = t.replace(new RegExp(`(^ *${key}:\\n\\s+enabled: )${from}`, "gm"), (_, a) => (blocks++, a + to));
+  assert.strictEqual(blocks, 2, `values.example.yaml must show ${key}.enabled at both scopes`);
   return out;
 };
+const devopsOn = flip("devopsAgent", false, true), securityOn = flip("securityAgent", false, true), reviewOff = flip("review", true, false);
+const OFF = { REQUIRE_DEVOPS: "false", REQUIRE_SECURITY: "false" };
 for (const ex of ["dark-factory-kata", "dark-factory-lambda", "dark-factory-nitro", "dark-factory-agentcore"]) {
-  test(`${ex}: off by default, so a PR with no DevOps check merges`, () => {
+  test(`${ex}: off by default, so a PR with no agent results merges`, () => {
     const { merge } = render(ex, (t) => t);
-    assert.deepStrictEqual(merge, { REQUIRE_DEVOPS: "false" });
+    assert.deepStrictEqual(merge, OFF);
     merges({ statuses: IMPL }, merge);
   });
-  test(`${ex}: turned on, a missing or blocking check refuses`, () => {
-    const { merge, run: r } = render(ex, on);
-    assert.deepStrictEqual(merge, { DEVOPS_CHECK: NEW, REQUIRE_DEVOPS: "true" });
+  test(`${ex}: DevOps on, a missing or blocking check refuses`, () => {
+    const { merge, run: r } = render(ex, devopsOn);
+    assert.deepStrictEqual(merge, { ...OFF, DEVOPS_CHECK: NEW, REQUIRE_DEVOPS: "true" });
     assert.strictEqual(r.DEVOPS_CHECK, NEW);
     refuses({ statuses: IMPL }, merge, /is not on/);
     refuses({ statuses: { ...IMPL, [NEW]: "failure" } }, merge, /=failure/);
+    merges({ statuses: { ...IMPL, [NEW]: "success" } }, merge);
+  });
+  test(`${ex}: Security on, a missing status refuses`, () => {
+    const { merge, out } = render(ex, securityOn);
+    assert.deepStrictEqual(merge, { ...OFF, REQUIRE_SECURITY: "true", SECURITY_CHECK: "" });
+    assert.doesNotMatch(out, /role-arn: ""/);
+    refuses({ statuses: IMPL }, merge, /"dark-factory\/security" is not on/);
+    merges({ statuses: { ...IMPL, "dark-factory/security": "success" } }, merge);
+  });
+  test(`${ex}: review.enabled false drops both requirements`, () => {
+    const { merge } = render(ex, (t) => reviewOff(securityOn(devopsOn(t))));
+    assert.deepStrictEqual(merge, OFF);
+    merges({ statuses: IMPL }, merge);
   });
   test(`${ex}: label mode reads the coder's status`, () => {
-    const { merge, run: r } = render(ex, (t) => on(t).replace(/gate: check/g, "gate: label"));
-    assert.deepStrictEqual(merge, { DEVOPS_CHECK: "", REQUIRE_DEVOPS: "true" });
+    const { merge, run: r } = render(ex, (t) => devopsOn(t).replace(/gate: check/g, "gate: label"));
+    assert.deepStrictEqual(merge, { ...OFF, DEVOPS_CHECK: "", REQUIRE_DEVOPS: "true" });
     assert.strictEqual(r.GATE_MODE, "label");
     merges({ statuses: IMPL }, merge);
   });
