@@ -265,7 +265,9 @@ CLI 2.38.0 does not show the field. To list the association's webhooks, run
 
 Set `enabled` and `gate` in both `devopsAgent` blocks of your example's local
 `values.yaml`. The gate and `status` steps read the top-level block. The merge step is in
-the shared subchart, so it reads only the block under `dark-factory-shared`.
+the shared subchart, so it reads only the block under `dark-factory-shared`. The same
+applies to `securityAgent.enabled` and `review.enabled`. The merge step requires an
+agent's result only when `review.enabled` and that agent's flag are both `true` there.
 
 ```yaml
 dark-factory-shared:
@@ -323,14 +325,17 @@ aws securityagent list-agent-spaces
 aws securityagent list-integrations
 ```
 
+Set `securityAgent.enabled: true` at the top level and under `dark-factory-shared`.
+
 The gate runs `security-wait.js`, which polls GitHub for the bot's verdict and calls
-no AWS API. If `securityAgent.pollTimeoutSeconds` expires (default 900), it writes
+no AWS API. If the bot reports problems without a count the script can read, the gate
+keeps waiting and never treats the review as clean. If `securityAgent.pollTimeoutSeconds` expires (default 900), it writes
 `dark-factory/security` as `pending` with “security: AWS Security Agent review still
 in progress (timed out waiting)” and exits 0.
 
 You do not need IAM roles, a diff bucket or a Secret with space IDs for this gate.
 It does not read `securityAgent.irsaRoleArn`. That value only annotates the workflow
-ServiceAccount when `securityAgent.enabled` is true. No template reads `securityAgent.serviceRoleArn`,
+ServiceAccount when `securityAgent.enabled` is true and the value is set. No template reads `securityAgent.serviceRoleArn`,
 `securityAgent.diffBucket`, `securityAgent.idcInstanceArn` or `securityAgent.secretName`.
 The chart ships `bootstrap-agentspace.sh` in a ConfigMap but never runs it.
 
@@ -369,9 +374,9 @@ Security shows *pending*. With the other gates green, the overall result is *pen
 and the pipeline posts no consolidated review. The workflow can still report `Failed`
 after the wait. If it does, inspect the failed node. On approval, the
 separate merge workflow refuses a pending `dark-factory/security` on the PR head. With
-the DevOps Agent on in `check` mode, it also refuses when the DevOps check is missing. It
-skips a missing `dark-factory/security` or `dark-factory/holdout`, because those are
-absent when their gate is off.
+the DevOps Agent on in `check` mode, it also refuses when the DevOps check is missing.
+With the Security Agent on, it refuses when `dark-factory/security` is missing. It does not
+require a result from an agent that is off, or from either when `review.enabled` is `false`.
 
 ### 5f. When a verdict blocks
 
