@@ -42,6 +42,9 @@ jobs:
           sh -c "$(curl --location https://taskfile.dev/install.sh)" -- -d -b /usr/local/bin
           task --version
 
+      - name: Review and merge scripts behave (offline, fake GitHub API)
+        run: node scripts/test-review-scripts.js
+
       - name: terraform fmt + validate
         run: task lint:tf
 
