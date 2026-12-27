@@ -364,13 +364,16 @@ resource "null_resource" "eks_capability" {
     EOT
   }
 
-  # Removing a capability is a deliberate, destructive act (it deletes the
-  # AWS-managed controllers). Do it explicitly with the CLI rather than as a
-  # side effect of `terraform destroy` reordering.
+  # Terraform does NOT delete the capability; `task down` does, before it runs
+  # `terraform destroy` (scripts/teardown.sh). It cannot live here: `triggers`
+  # include the role and the ArgoCD config, so changing an admin identity REPLACES
+  # this resource, and a deleting provisioner would remove a live ArgoCD in the
+  # middle of an ordinary `task up`. The in-cluster resources a capability manages
+  # must also be gone first, and terraform does not know about those.
   provisioner "local-exec" {
     when       = destroy
     on_failure = continue
-    command    = "echo 'NOTE: EKS capability ${self.triggers.type} left enabled on ${self.triggers.cluster}; remove with: aws eks delete-capability --cluster-name ${self.triggers.cluster} --region ${self.triggers.region} --capability-name ${self.triggers.name}'"
+    command    = "echo 'NOTE: terraform does not delete EKS capability ${self.triggers.type} on ${self.triggers.cluster}. task down deletes it before this step. If you ran terraform destroy directly, the cluster cannot be deleted until you run: aws eks delete-capability --cluster-name ${self.triggers.cluster} --region ${self.triggers.region} --capability-name ${self.triggers.name}'"
   }
 
   depends_on = [module.eks, null_resource.validate_argocd_idc]
