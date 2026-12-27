@@ -19,7 +19,11 @@ trigger:
 # ConfigMaps render inside the dark-factory-shared subchart, and a parent-scope
 # value never reaches a subchart: without this block they would keep
 # defaults.yaml's repo, and the holdout gate would mount a ConfigMap that was
-# never rendered. Keep the two blocks identical.
+# never rendered. Keep the two trigger blocks identical.
+#
+# The merge step is in the subchart too, so it reads devopsAgent from here. Set
+# enabled and gate to the same values in both devopsAgent blocks: with only the
+# lower one on, a DevOps Agent BLOCK would not stop the merge.
 dark-factory-shared:
   trigger:
     argoEvents:
@@ -29,6 +33,9 @@ dark-factory-shared:
             - your-sandbox-repo
       webhookUrl: ""
       serviceType: LoadBalancer
+  devopsAgent:
+    enabled: false
+    gate: check
 
 # Which agentic CLI runs in the sandbox. Both are baked into the coder image.
 coder:
@@ -46,7 +53,7 @@ securityAgent:
   # idcInstanceArn: arn:aws:sso:::instance/ssoins-...
   blockLevel: medium      # findings at/above this severity block the merge gate
 
-devopsAgent:
+devopsAgent:              # set the same values under dark-factory-shared above
   enabled: false
   gate: check             # wait for the DevOps Agent App's check-run
 

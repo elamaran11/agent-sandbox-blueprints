@@ -26,7 +26,7 @@ dark-factory-shared:
       serviceType: LoadBalancer
   devopsAgent:
     enabled: false
-    checkRunName: "aws-devops-agent/code-change-risk-analysis"  # reviews since 2026-11-17
+    gate: check           # keep both devopsAgent blocks the same
 
 # The coder runs in a disposable AgentCore Runtime session (direct Bedrock).
 agentcore:
@@ -50,7 +50,6 @@ securityAgent:
 devopsAgent:
   enabled: false
   gate: check             # wait for the DevOps Agent App's commit status
-  checkRunName: "aws-devops-agent/code-change-risk-analysis"  # reviews since 2026-11-17
 
 # ── Gates ────────────────────────────────────────────────────────────────────
 holdout:
