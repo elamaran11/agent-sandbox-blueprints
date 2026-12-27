@@ -12,6 +12,8 @@
 # WHY IT STOPS: a timeout or an access error means "unknown", not "gone". Going on
 # would remove the controller the stuck resource still needs. "Not installed" and
 # "already gone" are fine, which is what makes a re-run after a failure work.
+#
+# --terraform-only (`task tf:destroy`) skips the cluster but still checks the account.
 set -euo pipefail
 
 TF_DIR="${TF_DIR:-infrastructure/terraform}"
@@ -92,33 +94,38 @@ require_none() { # <message> <crd...>
   stop "$msg"
 }
 
-# Name, region and account come from ONE read of the terraform state. Outputs win.
-# The cluster resource is the fallback because an interrupted `terraform destroy`
-# drops the outputs before it drops the cluster.
+# Name, region, account and the number of resources left, from ONE read of the
+# terraform state. Outputs win for the name. The cluster resource is the fallback
+# because an interrupted `terraform destroy` drops the outputs before the cluster.
 read_state() {
   terraform -chdir="$TF_DIR" show -json >"$WORK/state" || stop "could not read the terraform state in $TF_DIR"
   python3 - "$WORK/state" >"$WORK/cluster" <<'PY' || stop "could not parse the terraform state in $TF_DIR"
-import json, sys
+import json, re, sys
 
 values = json.load(open(sys.argv[1])).get("values") or {}
 outputs = values.get("outputs") or {}
 
-def clusters(module):
-    for r in module.get("resources", []):
-        if r.get("mode") == "managed" and r["type"] == "aws_eks_cluster":
-            yield r["values"]
+def managed(module):
+    yield from (r for r in module.get("resources", []) if r.get("mode") == "managed")
     for child in module.get("child_modules", []):
-        yield from clusters(child)
+        yield from managed(child)
 
-found = next(clusters(values.get("root_module") or {}), {})
+def accounts(text):
+    return set(re.findall(r"arn:[^:\s]+:[^:\s]*:[^:\s]*:(\d{12}):", text))
+
+left = list(managed(values.get("root_module") or {}))
+found = next((r["values"] for r in left if r["type"] == "aws_eks_cluster"), {})
 arn = (found.get("arn") or "").split(":")
-name = (outputs.get("cluster_name") or {}).get("value") or found.get("name") or ""
-region = (outputs.get("region") or {}).get("value") or (arn[3] if len(arn) > 4 else "")
-print(name)
-print(region)
-print(arn[4] if len(arn) > 4 else "")
+# A resource's own ARN names the account it lives in. Only when none has one, look at
+# every ARN in the state: a policy document can also name someone else's account.
+owner = accounts(" ".join(str(r["values"].get("arn")) for r in left))
+owner = owner or accounts(json.dumps([[r["values"] for r in left], outputs]))
+print((outputs.get("cluster_name") or {}).get("value") or found.get("name") or "")
+print((outputs.get("region") or {}).get("value") or (arn[3] if len(arn) > 4 else ""))
+print(owner.pop() if len(owner) == 1 else "")
+print(len(left))
 PY
-  { read -r CLUSTER; read -r REGION; read -r STATE_ACCOUNT; } <"$WORK/cluster"
+  { read -r CLUSTER; read -r REGION; read -r STATE_ACCOUNT; read -r LEFT; } <"$WORK/cluster"
 }
 
 # Writes "type name status" lines to $WORK/caps, in the order to delete them.
@@ -269,18 +276,32 @@ for tool in terraform aws kubectl python3; do
   command -v "$tool" >/dev/null 2>&1 || stop "missing required tool: $tool"
 done
 
+TERRAFORM_ONLY=""
+case "${1:-}" in
+  "") ;;
+  --terraform-only) TERRAFORM_ONLY=1 ;;
+  *) stop "unknown argument: $1" ;;
+esac
+
 read_state
-if [ -z "$CLUSTER" ]; then
+
+# Before EVERY destroy, with or without a cluster: in the wrong account everything
+# looks "not found", and terraform would drop the live resources from its state.
+if [ -n "$CLUSTER" ] || [ "$LEFT" -gt 0 ]; then
+  [ -n "$STATE_ACCOUNT" ] ||
+    stop "cannot tell which AWS account the $LEFT resource(s) left in the terraform state belong to. Look at 'terraform state list' in $TF_DIR; if you are sure, run terraform destroy there yourself"
+  aws sts get-caller-identity --query Account --output text >"$WORK/out" || stop "AWS credentials are not working"
+  ACCOUNT="$(cat "$WORK/out")"
+  [ "$ACCOUNT" = "$STATE_ACCOUNT" ] ||
+    stop "these AWS credentials are for account $ACCOUNT, but the terraform state is for $STATE_ACCOUNT"
+fi
+
+if [ -n "$TERRAFORM_ONLY" ]; then
+  echo "Skipping the in-cluster cleanup"
+elif [ -z "$CLUSTER" ]; then
   echo "No EKS cluster in the terraform state; only terraform resources are left."
 else
   [ -n "$REGION" ] || stop "the terraform state has no region for cluster $CLUSTER"
-  # The wrong account would report the cluster as "not found", and terraform would
-  # then drop every live resource from the state.
-  aws sts get-caller-identity --query Account --output text >"$WORK/out" || stop "AWS credentials are not working"
-  ACCOUNT="$(cat "$WORK/out")"
-  if [ -n "$STATE_ACCOUNT" ] && [ "$ACCOUNT" != "$STATE_ACCOUNT" ]; then
-    stop "these AWS credentials are for account $ACCOUNT, but cluster $CLUSTER is in $STATE_ACCOUNT"
-  fi
 
   echo "Tearing down cluster $CLUSTER in $REGION"
   if ! try_aws ResourceNotFoundException eks describe-cluster --name "$CLUSTER" --region "$REGION" \

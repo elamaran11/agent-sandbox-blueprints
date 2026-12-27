@@ -760,6 +760,5 @@ tasks:
 
   tf:destroy:
     desc: terraform destroy ONLY (skips the in-cluster cleanup; use task down)
-    dir: "{{.TF_DIR}}"
     cmds:
-      - terraform destroy -var-file=terraform.tfvars -auto-approve
+      - TF_DIR="{{.TF_DIR}}" scripts/teardown.sh --terraform-only
