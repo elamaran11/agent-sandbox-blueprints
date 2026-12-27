@@ -5,12 +5,14 @@ This file is both the test suite and the fake `aws`, `kubectl` and `terraform`: 
 test runs the script with a PATH that holds ONLY those fakes and symlinks to basic
 tools, an empty HOME and no inherited environment, so no real command, kubeconfig or
 credential is reachable. The fakes share a small world (a JSON file) with the rules
-that matter: a cascade needs its controller, a bucket must be empty, and terraform
-cannot destroy a cluster that has capabilities.
+that matter: a finalizer needs its controller (CONTROLLER below), ArgoCD deletes in
+reverse sync waves, a bucket must be empty, and terraform cannot destroy a cluster
+that has capabilities.
 """
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -31,8 +33,45 @@ ROLES = "roles.iam.services.k8s.aws"
 PIA = "podidentityassociations.eks.services.k8s.aws"
 NODES = "nodeclaims.karpenter.sh"
 RUNTIMES = "agentcoresandboxes.kro.run"
-CRDS = [APPS, CLAIMS, VMS, IMAGES, BUCKETS, ROLES, PIA, NODES, RUNTIMES,
-        "workflows.argoproj.io", "resourcegraphdefinitions.kro.run"]
+WORKFLOWS = "workflows.argoproj.io"
+SECRETS = "externalsecrets.external-secrets.io"
+SOURCES = "eventsources.argoproj.io"
+SENSORS = "sensors.argoproj.io"
+BUS = "eventbus.argoproj.io"
+CRDS = [APPS, CLAIMS, VMS, IMAGES, BUCKETS, ROLES, PIA, NODES, RUNTIMES, WORKFLOWS,
+        SECRETS, SOURCES, SENSORS, BUS, "resourcegraphdefinitions.kro.run"]
+
+# Who clears the finalizer of each kind: an Application's controller, or a capability.
+# Read from the sources of the versions this repo pins. Anything not here has none.
+CONTROLLER = {
+    SECRETS: "external-secrets", SOURCES: "argo-events", SENSORS: "argo-events",
+    BUS: "argo-events", WORKFLOWS: "argo-workflows", NODES: "karpenter",
+    VMS: "ack-lambdamicrovms", IMAGES: "ack-lambdamicrovms",
+    BUCKETS: "ACK", ROLES: "ACK", PIA: "ACK", RUNTIMES: "KRO", APPS: "ARGOCD",
+}
+# ArgoCD deletes the highest sync wave first and waits for it. The agent-sandbox wave
+# includes the agent-sandbox-system Namespace, which empties only without finalizers.
+PLATFORM_WAVES = [["argo-workflows", "argo-events", "external-secrets", "aws-load-balancer-controller"],
+                  ["karpenter", "agent-sandbox"]]
+SANDBOX_NS = "agent-sandbox-system"
+
+# Every custom resource kind this repo creates, reviewed for finalizers. A new kind
+# fails test_every_custom_resource_kind_is_reviewed until teardown.sh deletes it while
+# its controller still runs, or it is known to have no finalizer.
+REVIEWED_KINDS = {
+    "Application", "ExternalSecret", "EventSource", "Sensor", "EventBus", "Workflow",
+    # Deleted with their substrate Application, while KRO, ACK and Karpenter still run.
+    "AgentCoreSandbox", "MicrovmSandbox", "ResourceGraphDefinition", "AgentRuntime", "Bucket",
+    "Role", "MicrovmImage", "PodIdentityAssociation", "EC2NodeClass", "NodeClass", "NodePool",
+    # No finalizer. NodeConfig is node user data, not an object in the cluster.
+    "Sandbox", "SandboxClaim", "SandboxTemplate", "SandboxWarmPool", "WorkflowTemplate", "NodeConfig",
+}
+
+
+def controller_of(o):
+    if o["kind"] == "service":  # only a load balancer Service has a finalizer
+        return "aws-load-balancer-controller" if o["name"] == "dark-factory-webhook" else None
+    return CONTROLLER.get(o["kind"])
 
 
 # ── The fakes ────────────────────────────────────────────────────────────────
@@ -121,8 +160,20 @@ def fake(tool, argv):
         if verb == "delete":
             assert "--ignore-not-found" in argv and "--timeout" in line, line
             timeout = "error: timed out waiting for the condition\n"
-            types = {c["type"] for c in world["caps"]}
-            live = {o["name"] for o in objs}
+
+            def remove(doomed):
+                """Delete, or time out when nothing is left to clear a finalizer."""
+                live = {c["type"] for c in world["caps"]} | {
+                    o["name"] for o in world["objects"] if o["kind"] == APPS}
+                for o in doomed:
+                    if controller_of(o) and controller_of(o) not in live:
+                        finish(err=timeout, code=1)
+                    if o["kind"] == BUCKETS and world["buckets"].pop(o["name"], 0):
+                        finish(err=timeout, code=1)
+                    if o["kind"] == BUS and any(x["kind"] in (SOURCES, SENSORS) for x in world["objects"]):
+                        finish(err=timeout, code=1)
+                world["objects"] = [o for o in world["objects"] if o not in doomed]
+
             if "--all" in argv:
                 doomed = [o for o in objs if o["kind"] == kinds[0]]
             elif "--field-selector" in argv:
@@ -130,23 +181,16 @@ def fake(tool, argv):
                           and "metadata.name=" + o["name"] == opt("--field-selector")]
             else:
                 doomed = [o for o in objs if o["kind"] == kinds[0] and o["name"] == argv[2]]
-                if doomed:
+                if doomed and argv[2] == "platform-addons":
+                    for wave in PLATFORM_WAVES:
+                        if "agent-sandbox" in wave:
+                            remove([o for o in world["objects"] if o.get("ns") == SANDBOX_NS])
+                        remove([o for o in world["objects"] if o["kind"] == APPS and o["name"] in wave])
+                elif doomed:
                     doomed += [o for o in objs if o.get("app") == argv[2] and o["kind"] != NODES]
-                    if "ARGOCD" not in types:
-                        finish(err=timeout, code=1)
-            for o in doomed:
-                kind = o["kind"]
-                if kind in (VMS, IMAGES) and "ack-lambdamicrovms" not in live:
-                    finish(err=timeout, code=1)
-                if kind.endswith(".services.k8s.aws") and kind not in (VMS, IMAGES) and "ACK" not in types:
-                    finish(err=timeout, code=1)
-                if kind.endswith(".kro.run") and "KRO" not in types:
-                    finish(err=timeout, code=1)
-                if kind == BUCKETS and world["buckets"].pop(o["name"], 0):
-                    finish(err=timeout, code=1)
-            if kinds == [CLAIMS] and any(o["kind"] == "workflows.argoproj.io" for o in objs):
+            if kinds == [CLAIMS] and any(o["kind"] == WORKFLOWS for o in objs):
                 doomed = []  # a running workflow creates its claim again
-            world["objects"] = [o for o in objs if o not in doomed]
+            remove(doomed)
             finish()
     raise SystemExit(f"fake {tool} has no answer for: {line}")
 
@@ -156,18 +200,24 @@ def cap(kind, status="ACTIVE"):
     return {"type": kind, "capabilityName": kind.lower(), "status": status}
 
 
-def state(outputs=True):
-    values = {"outputs": {}, "root_module": {"child_modules": [{"resources": [{
-        "mode": "managed", "type": "aws_eks_cluster",
-        "values": {"name": CLUSTER, "arn": f"arn:aws:eks:us-west-2:{ACCOUNT}:cluster/{CLUSTER}"}}]}]}}
+def resource(kind, **values):
+    return {"mode": "managed", "type": kind, "values": values}
+
+
+EKS = resource("aws_eks_cluster", name=CLUSTER, arn=f"arn:aws:eks:us-west-2:{ACCOUNT}:cluster/{CLUSTER}")
+VPC = resource("aws_vpc", arn=f"arn:aws:ec2:us-west-2:{ACCOUNT}:vpc/vpc-0abc")
+
+
+def state(*resources, outputs=False):
+    values = {"outputs": {}, "root_module": {"child_modules": [{"resources": list(resources)}]}}
     if outputs:
         values["outputs"] = {"cluster_name": {"value": CLUSTER}, "region": {"value": "us-west-2"}}
     return {"format_version": "1.0", "values": values}
 
 
 def full_world():
-    def obj(kind, name, app=None):
-        return {"kind": kind, "name": name, "app": app}
+    def obj(kind, name, app=None, ns=None):
+        return {"kind": kind, "name": name, "app": app, "ns": ns}
     apps = ["agentcore-substrate", "lambda-microvm-substrate", "ack-lambdamicrovms",
             "kata-sandbox-templates", "nitro-sandbox-templates", "kata-nodepools",
             "nitro-sandbox-nodepools", "kata-deploy-fc", "kata-deploy", "kata-runtimeclasses",
@@ -175,20 +225,22 @@ def full_world():
     return {
         "log": [], "fail": {}, "stuck": False, "delete_status": "DELETING",
         "account": ACCOUNT, "cluster": "ACTIVE",
-        "state": state(), "crds": list(CRDS), "volumes": ["vol-0abc"],
+        "state": state(EKS, VPC, outputs=True), "crds": list(CRDS), "volumes": ["vol-0abc"],
         # List order is deliberately not the delete order.
         "caps": [cap("ACK"), cap("KRO"), cap("ARGOCD")],
         "buckets": {BUCKET: 3, "coder-microvm-artifacts": 5},
         "objects": [obj(APPS, a) for a in apps] + [
-            obj(APPS, "karpenter", "platform-addons"),
+            obj(APPS, child, "platform-addons") for wave in PLATFORM_WAVES for child in wave] + [
+            obj(SECRETS, "dark-factory-github", ns=ns) for ns in ("argo", "argo-events", SANDBOX_NS)] + [
             obj("service", "dark-factory-webhook"), obj("service", "someone-elses"),
-            obj("workflows.argoproj.io", "df-run-1"),
-            obj(CLAIMS, "claim-1"), obj(VMS, "vm-1"),
-            obj(PIA, f"{CLUSTER}-dark-factory-workflow"),
-            obj(RUNTIMES, "coder", "agentcore-substrate"),
-            obj(IMAGES, "image", "lambda-microvm-substrate"),
-            obj(BUCKETS, BUCKET, "lambda-microvm-substrate"),
-            obj(ROLES, "controller", "lambda-microvm-substrate"),
+            obj(SOURCES, "dark-factory-github"), obj(SENSORS, "dark-factory"), obj(BUS, "default"),
+            obj(WORKFLOWS, "df-run-1"),
+            obj(CLAIMS, "claim-1", ns=SANDBOX_NS), obj(VMS, "vm-1", ns=SANDBOX_NS),
+            obj(PIA, f"{CLUSTER}-dark-factory-workflow", ns=SANDBOX_NS),
+            obj(RUNTIMES, "coder", "agentcore-substrate", SANDBOX_NS),
+            obj(IMAGES, "image", "lambda-microvm-substrate", SANDBOX_NS),
+            obj(BUCKETS, BUCKET, "lambda-microvm-substrate", SANDBOX_NS),
+            obj(ROLES, "controller", "lambda-microvm-substrate", SANDBOX_NS),
             obj(NODES, "node-1", "kata-nodepools"),
         ],
     }
@@ -211,7 +263,7 @@ class Teardown(unittest.TestCase):
         (self.bin / "python3").symlink_to(sys.executable)
         self.world = full_world()
 
-    def run_script(self):
+    def run_script(self, *args):
         path = self.dir / "world.json"
         path.write_text(json.dumps(self.world))
         env = {"PATH": str(self.bin), "HOME": str(self.dir), "FAKE_WORLD": str(path),
@@ -219,7 +271,7 @@ class Teardown(unittest.TestCase):
                "TEARDOWN_POLL_ATTEMPTS": "5", "TF_DIR": "tf"}
         for tool in ("aws", "kubectl", "terraform"):
             self.assertEqual(shutil.which(tool, path=env["PATH"]), str(self.bin / tool))
-        r = subprocess.run([str(self.bin / "bash"), str(SCRIPT)], env=env, cwd=self.dir,
+        r = subprocess.run([str(self.bin / "bash"), str(SCRIPT), *args], env=env, cwd=self.dir,
                            capture_output=True, text=True, timeout=120)
         self.world = json.loads(path.read_text())
         self.out = r.stdout + r.stderr
@@ -237,12 +289,16 @@ class Teardown(unittest.TestCase):
         return any(text in l for l in self.world["log"])
 
     def assert_done(self):
+        active = self.world["cluster"] == "ACTIVE"
         self.assertEqual(self.run_script(), 0, self.out)
         self.assertIn(" destroy ", self.world["log"][-1])
         self.assertIsNone(self.world["cluster"])
+        if active:
+            # Every controller is gone by now, so nothing may still need one.
+            self.assertEqual([o for o in self.world["objects"] if controller_of(o)], [])
 
-    def assert_stopped(self, message, *never):
-        self.assertNotEqual(self.run_script(), 0, self.out)
+    def assert_stopped(self, message, *never, args=()):
+        self.assertNotEqual(self.run_script(*args), 0, self.out)
         self.assertIn(message, self.out)
         self.assertIn("terraform destroy did not start", self.out)
         for text in ("terraform -chdir=tf destroy", *never):
@@ -250,13 +306,14 @@ class Teardown(unittest.TestCase):
 
     def test_full_teardown_order(self):
         self.assert_done()
-        order = ["dark-factory-webhook", "delete workflows", "delete sandboxclaims", "delete microvms",
+        order = ["dark-factory-webhook", "delete eventsources", "delete sensors", "delete eventbus",
+                 "delete workflows", "delete sandboxclaims", "delete microvms",
                  "delete applications.argoproj.io agentcore-substrate", "-dark-factory-workflow",
                  f"s3 rm s3://{BUCKET} ", "delete applications.argoproj.io lambda-microvm-substrate",
                  "delete applications.argoproj.io ack-lambdamicrovms",
                  "delete applications.argoproj.io kata-sandbox-templates",
                  "delete applications.argoproj.io kata-nodepools", f"get {NODES}",
-                 "delete applications.argoproj.io kata-deploy ",
+                 "delete applications.argoproj.io kata-deploy ", "delete externalsecrets",
                  "delete applications.argoproj.io platform-addons",
                  "--capability-name argocd", "--capability-name kro", "--capability-name ack",
                  "terraform -chdir=tf destroy"]
@@ -315,13 +372,55 @@ class Teardown(unittest.TestCase):
         self.assertFalse(self.called("aws"))
 
     def test_outputs_gone_but_cluster_in_state(self):
-        self.world["state"] = state(outputs=False)
+        self.world["state"] = state(EKS)
         self.assert_done()
         self.assertTrue(self.called("--capability-name ack"))
 
+    def test_every_custom_resource_kind_is_reviewed(self):
+        root, found = SCRIPT.parent.parent, set()
+        for top in ("examples", "infrastructure/gitops", "kata", "lambda-microvm", "nitro-sandbox", "agentcore"):
+            for path in (root / top).rglob("*.yaml"):
+                if "vendor" in path.parts:
+                    continue
+                for group, kind in re.findall(r"^[ \t]*(?:- )?apiVersion: (.+)\n[ \t]*kind: (\w+)",
+                                              path.read_text(), re.M):
+                    if "." in group and not re.match(r"(rbac\.authorization|networking|node|storage)\.k8s\.io", group):
+                        found.add(kind)
+        self.assertIn("ExternalSecret", found)
+        self.assertEqual(found - REVIEWED_KINDS, set(), "does it have a finalizer? see REVIEWED_KINDS")
+
     def test_wrong_account(self):
-        self.world["account"] = ACCOUNT[::-1]
-        self.assert_stopped("these AWS credentials are for account", "kubectl", "aws eks")
+        policy = resource("aws_iam_role_policy", policy=f"Allow arn:aws:iam::{ACCOUNT}:role/x")
+        for name, left, args in (("cluster", state(EKS, VPC, outputs=True), ()),
+                                 ("cluster left the state", state(VPC), ()),
+                                 ("no resource has an ARN of its own", state(policy), ()),
+                                 ("task tf:destroy", state(EKS, VPC), ("--terraform-only",))):
+            with self.subTest(name):
+                self.world = full_world()
+                self.world.update(state=left, account=ACCOUNT[::-1])
+                self.assert_stopped("these AWS credentials are for account", "kubectl", "aws eks", args=args)
+
+    def test_account_checked_after_the_cluster_left_the_state(self):
+        # A policy that names someone else's account must not confuse the check.
+        policy = resource("aws_iam_role_policy", policy=f"Allow arn:aws:iam::{ACCOUNT[::-1]}:root")
+        self.world.update(state=state(VPC, policy), cluster=None, caps=[])
+        self.assert_done()
+        self.assertTrue(self.called("aws sts"))
+        self.assertFalse(self.called("aws eks"))
+
+    def test_unknown_account_stops(self):
+        two = resource("aws_iam_role_policy", policy=f"arn:aws:iam::{ACCOUNT}:root arn:aws:iam::{ACCOUNT[::-1]}:root")
+        for name, left in (("no ARN", state(resource("aws_route", id="r-1"))), ("two accounts", state(two)),
+                           ("only outputs", state(outputs=True))):
+            with self.subTest(name):
+                self.world = full_world()
+                self.world["state"] = left
+                self.assert_stopped("cannot tell which AWS account", "aws")
+
+    def test_terraform_only_skips_the_cluster(self):
+        self.world.update(caps=[])
+        self.assertEqual(self.run_script("--terraform-only"), 0, self.out)
+        self.assertEqual([l.split()[0] for l in self.world["log"]], ["terraform", "aws", "terraform"])
 
     def test_errors_stop(self):
         denied = "An error occurred (AccessDeniedException): not authorized"
