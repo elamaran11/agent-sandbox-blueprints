@@ -129,8 +129,9 @@ to `devopsAgent.waitSeconds + 60` seconds and the `security-agent` node deadline
 DevOps node past its deadline was not tested. On 2026-11-06 the gate pods of two
 AgentCore runs exited 0 after about 15 minutes.
 
-Leave each agent's flag off until its App is installed. A workflow's phase is not a PR verdict:
-check the PR head's implementation and gate statuses separately.
+Leave each agent's flag off, at the top level and under `dark-factory-shared`, until its
+App is installed. A workflow's phase is not a PR verdict: check the PR head's
+implementation and gate statuses separately.
 
 ### 5. MicrovmImage names are scoped per cluster to avoid collisions
 

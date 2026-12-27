@@ -28,8 +28,9 @@ Create the GitHub token Secret and webhook as described in
 The Sensor routes the `darkfactory-agentcore` issue label to this workflow.
 Each review gate runs only when `review.enabled` (default `true`) and that
 agent's `devopsAgent.enabled` or `securityAgent.enabled` (default `false`) are
-both true. Once an AWS review App is installed, set its flag in the local,
-gitignored `values.yaml` at both scopes.
+both true. Once an AWS review App is installed, set its flag to `true` in the
+local, gitignored `values.yaml`. Set all three values the same at both scopes: the
+merge step reads the ones under `dark-factory-shared:`.
 
 ## Run and inspect
 

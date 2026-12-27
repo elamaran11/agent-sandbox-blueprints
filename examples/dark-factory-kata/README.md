@@ -88,7 +88,8 @@ If you do have them:
 
 1. Install the App(s) on your target repository.
 2. Set `securityAgent.enabled: true` and/or `devopsAgent.enabled: true` in `values.yaml`,
-   at the top level and under `dark-factory-shared:`. Only an enabled agent's gate runs.
+   with the same value at the top level and under `dark-factory-shared:`. The gates read
+   the first and the merge step reads the second.
 3. Re-run `task demo-kata`.
 
 The pipeline then waits for each enabled App's verdict on the current commit and folds it into
