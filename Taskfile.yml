@@ -745,25 +745,15 @@ tasks:
 
   # ── Teardown ────────────────────────────────────────────────────────────────
   down:
-    desc: Destroy everything (sandboxes, substrates, cluster)
+    desc: Destroy everything (sandboxes, substrates, EKS capabilities, cluster)
     prompt: This destroys the cluster and all sandboxes. Continue?
     cmds:
-      - task: down:sandboxes
-      - task: tf:destroy
-
-  down:sandboxes:
-    internal: true
-    cmds:
-      # Delete claims first so substrate controllers terminate MicroVMs/pods cleanly
-      # instead of leaking them when the cluster goes away.
-      - kubectl delete sandboxclaims --all -A --ignore-not-found --timeout=180s || true
-      - kubectl delete microvms.lambdamicrovms.services.k8s.aws --all -A --ignore-not-found --timeout=300s || true
-      # Delete the ArgoCD owner: self-heal would recreate a directly deleted instance.
-      # Its resources-finalizer cascades to the AgentCore runtime before cluster teardown.
-      - kubectl delete application agentcore-substrate -n argocd --ignore-not-found --timeout=600s || true
+      # One script, because every step depends on the one before it having worked:
+      # terraform destroy runs last, and only if nothing before it failed.
+      - TF_DIR="{{.TF_DIR}}" scripts/teardown.sh
 
   tf:destroy:
-    desc: terraform destroy
+    desc: terraform destroy ONLY (skips the in-cluster cleanup; use task down)
     dir: "{{.TF_DIR}}"
     cmds:
       - terraform destroy -var-file=terraform.tfvars -auto-approve
