@@ -61,6 +61,24 @@ const concToState = (c) => ({ success: "success", neutral: "success", skipped: "
 
 async function main() {
   const pr = await api("GET", `/repos/${REPO}/pulls/${PR}`);
+// How many findings an agent bot reported: its declared count, else its inline
+// comments, else 0 if it says it is clean, else null (no verdict in this text).
+// Per-severity counts are summed, so "0 high ... and 2 medium ..." is 2, not 0.
+// Keep this function identical in merge.js, security-wait.js and status.js: each
+// script is mounted on its own, so they cannot share a module.
+function countFindings(text, inline) {
+  const t = (text || "").toLowerCase().replace(/[*_`[\]]/g, "");
+  const nums = (re) => [...t.matchAll(re)].map((m) => parseInt(m[1], 10));
+  const totals = nums(/\b(\d+)[ \t]+(?:(?!(?:no|zero|without|files?|lines?)\b)[a-z-]+,?[ \t]+){0,4}findings?\b/g);
+  const bySeverity = /\bfindings?\b/.test(t)
+    ? nums(/\b(\d+)[ \t]+(?:critical|high|medium|low|informational)\b(?!-(?!severity))/g) : [];
+  const declared = Math.max(0, ...totals, bySeverity.reduce((a, b) => a + b, 0));
+  if (declared > 0) return declared;
+  if (inline > 0) return inline;
+  const clean = /no (issues identified|findings|security issues)|no issues were|looks good|lgtm/.test(t);
+  return clean || totals.length || bySeverity.length ? 0 : null;
+}
+
   if (pr.state !== "open") { console.log(`[df-merge] PR #${PR} is ${pr.state}, not open — nothing to merge`); return; }
   const sha = pr.head.sha;
   // Read commit statuses AND check-runs (the DevOps Agent uses the Checks API).
@@ -110,14 +128,7 @@ async function main() {
     const botFindings = (pred) => {
       const rv = reviews.filter((r) => pred((r.user || {}).login)).slice(-1)[0];
       const inline = comments.filter((c) => pred((c.user || {}).login)).length;
-      const body = rv ? (rv.body || "") : "";
-      const m = body.toLowerCase().match(/(\d+)\s+(?:medium|high|low|critical|informational)?[- ]?severity?\s*finding/) ||
-                body.toLowerCase().match(/\b(\d+)\s+finding/);
-      const declared = m ? parseInt(m[1], 10) : null;
-      const saysClean = /no (issues identified|findings|security issues)|looks good|lgtm/i.test(body);
-      if (declared !== null) return declared;
-      if (saysClean) return 0;
-      return inline; // unclassified review + inline comments = treat as findings
+      return countFindings(rv && rv.body, inline) || 0;
     };
     const secN = botFindings(isSecBot), devN = botFindings(isDevBot);
     if (secN > 0 || devN > 0) {

@@ -57,6 +57,24 @@ const MARKER = "<!-- dark-factory:status -->";
 const icon = (s) => (s === "success" ? "✅" : s === "failure" || s === "error" ? "❌" : s === "pending" ? "⏳" : "⬜");
 
 async function main() {
+// How many findings an agent bot reported: its declared count, else its inline
+// comments, else 0 if it says it is clean, else null (no verdict in this text).
+// Per-severity counts are summed, so "0 high ... and 2 medium ..." is 2, not 0.
+// Keep this function identical in merge.js, security-wait.js and status.js: each
+// script is mounted on its own, so they cannot share a module.
+function countFindings(text, inline) {
+  const t = (text || "").toLowerCase().replace(/[*_`[\]]/g, "");
+  const nums = (re) => [...t.matchAll(re)].map((m) => parseInt(m[1], 10));
+  const totals = nums(/\b(\d+)[ \t]+(?:(?!(?:no|zero|without|files?|lines?)\b)[a-z-]+,?[ \t]+){0,4}findings?\b/g);
+  const bySeverity = /\bfindings?\b/.test(t)
+    ? nums(/\b(\d+)[ \t]+(?:critical|high|medium|low|informational)\b(?!-(?!severity))/g) : [];
+  const declared = Math.max(0, ...totals, bySeverity.reduce((a, b) => a + b, 0));
+  if (declared > 0) return declared;
+  if (inline > 0) return inline;
+  const clean = /no (issues identified|findings|security issues)|no issues were|looks good|lgtm/.test(t);
+  return clean || totals.length || bySeverity.length ? 0 : null;
+}
+
   const owner = REPO.split("/")[0];
   const prs = await api("GET", `/repos/${REPO}/pulls?head=${owner}:${BRANCH}&state=open`);
   if (!prs.length) { console.log("[df-run] no open PR — nothing to update"); return; }
@@ -127,7 +145,8 @@ async function main() {
   const headSha = pr.head.sha;
   const forHead = (item) => (item.commit_id ? item.commit_id === headSha : true);
   const latestBotReview = (pred) => (reviews.filter((r) => pred((r.user || {}).login || "") && forHead(r)).slice(-1)[0]) || null;
-  const inlineCountBy = (pred) => prComments.filter((c) => pred((c.user || {}).login || "") && forHead(c)).length;
+  // original_commit_id: GitHub moves commit_id to the new head on a carried-forward comment.
+  const inlineCountBy = (pred) => prComments.filter((c) => pred((c.user || {}).login || "") && (c.original_commit_id || c.commit_id) === headSha).length;
   const isSecBot = (l) => /^aws-security-agent(\[bot\]|-.*\[bot\])?$/i.test(l) || /security-agent/i.test(l) && /\[bot\]/i.test(l);
   const isDevBot = (l) => /aws-devops-agent/i.test(l) && /\[bot\]/i.test(l);
 
@@ -135,18 +154,10 @@ async function main() {
   // more findings → failure; an explicit "no findings / no issues" → success; a bot
   // that only said it's "reviewing…" (no verdict yet) → pending.
   const parseAgentVerdict = (body, inlineFindings) => {
-    const b = (body || "").toLowerCase();
-    const m = b.match(/(\d+)\s+(?:medium|high|low|critical|informational)?[- ]?severity?\s*finding/) ||
-              b.match(/identified\s+\*{0,2}(\d+)\b[^.]*finding/) || b.match(/\b(\d+)\s+finding/);
-    const declaredNum = m ? parseInt(m[1], 10) : null;
-    const saysClean = /no (issues identified|findings|security issues)|no issues were|looks good|lgtm/i.test(body || "");
-    const stillReviewing = /is reviewing|will post feedback|analysis in progress/i.test(body || "") && declaredNum === null && !saysClean;
-    const n = declaredNum !== null ? declaredNum : (inlineFindings > 0 ? inlineFindings : 0);
-    if (stillReviewing) return { state: "pending", desc: "review in progress", n: null };
+    if (/is reviewing|will post feedback|analysis in progress/i.test(body || "") && countFindings(body, 0) === null) return { state: "pending", desc: "review in progress", n: null };
+    const n = countFindings(body, inlineFindings);
     if (n > 0) return { state: "failure", desc: `${n} finding(s) — changes requested`, n };
-    if (saysClean || (declaredNum === 0)) return { state: "success", desc: "no findings", n: 0 };
-    // A bot review with a body we couldn't classify + inline comments = treat as findings.
-    if (inlineFindings > 0) return { state: "failure", desc: `${inlineFindings} finding(s) — changes requested`, n: inlineFindings };
+    if (n === 0) return { state: "success", desc: "no findings", n: 0 };
     return null; // no usable bot signal
   };
 
