@@ -7,8 +7,9 @@
 //
 // Env: GH_TOKEN, REPO (owner/name), BRANCH (df/issue-N).
 //   DEVOPS_CHECK (optional) real AWS DevOps Agent check-run name (Checks API), e.g.
-//                aws-devops-agent/release-readiness-review. The DevOps row reads it
-//                from check-runs (not commit statuses) so the real verdict shows.
+//                aws-devops-agent/code-change-risk-analysis. The DevOps row reads it
+//                from a commit status or check-run on the PR head. Set only when
+//                the DevOps Agent is enabled, so set-but-absent shows as pending.
 //   SECURITY_CHECK (optional) real AWS Security Agent GitHub App check-run name.
 //                When present on the PR, the Security row shows the App's inline-bot
 //                verdict; otherwise it falls back to our headless dark-factory/security.
@@ -56,7 +57,6 @@ function api(method, path, body) {
 const MARKER = "<!-- dark-factory:status -->";
 const icon = (s) => (s === "success" ? "✅" : s === "failure" || s === "error" ? "❌" : s === "pending" ? "⏳" : "⬜");
 
-async function main() {
 // How many findings an agent bot reported: its declared count, else its inline
 // comments, else 0 if it says it is clean, else null (no verdict in this text).
 // Per-severity counts are summed, so "0 high ... and 2 medium ..." is 2, not 0.
@@ -75,6 +75,7 @@ function countFindings(text, inline) {
   return clean || totals.length || bySeverity.length ? 0 : null;
 }
 
+async function main() {
   const owner = REPO.split("/")[0];
   const prs = await api("GET", `/repos/${REPO}/pulls?head=${owner}:${BRANCH}&state=open`);
   if (!prs.length) { console.log("[df-run] no open PR — nothing to update"); return; }
@@ -101,14 +102,14 @@ function countFindings(text, inline) {
       for (const s of st.statuses || []) {
         if (seen[s.context]) continue;
         seen[s.context] = 1;
-        by[s.context] = { state: s.state, desc: s.description || "", url: s.target_url || "" };
+        by[s.context] = { state: s.state, desc: s.description || "", url: s.target_url || "", sha };
       }
     } catch (e) { /* skip this commit */ }
     try {
       const cr = await api("GET", `/repos/${REPO}/commits/${sha}/check-runs`);
       for (const c of cr.check_runs || []) {
         const state = c.status === "completed" ? concToState(c.conclusion) : "pending";
-        by[c.name] = { state, desc: (c.output && c.output.title) || c.conclusion || c.status };
+        by[c.name] = { state, desc: (c.output && c.output.title) || c.conclusion || c.status, sha };
       }
     } catch (e) { /* non-fatal */ }
   }
@@ -182,7 +183,10 @@ function countFindings(text, inline) {
   // (change approved / BLOCK / proceed-with-caution) — that IS the real bot. But it
   // also posts inline review comments; if the status says "approved" yet the bot left
   // change-requesting inline comments, surface that (do not silently call it clean).
-  const devBotStatus = (DEVOPS_CHECK && by[DEVOPS_CHECK]) ? by[DEVOPS_CHECK] : by["dark-factory/devops"];
+  // Only a result on the CURRENT head counts, as in merge.js: the App posts nothing when
+  // it times out, so an older commit's approval would otherwise be shown for this one.
+  const devAppCheck = DEVOPS_CHECK && by[DEVOPS_CHECK] && by[DEVOPS_CHECK].sha === headSha ? by[DEVOPS_CHECK] : null;
+  const devBotStatus = devAppCheck || by["dark-factory/devops"];
   const devInline = inlineCountBy(isDevBot);
   const devBlockedByStatus = devBotStatus && (devBotStatus.state === "failure" || /block|not (safe|ready)|changes? requested/i.test(devBotStatus.desc || ""));
   const devResolved = devBotStatus
@@ -208,7 +212,8 @@ function countFindings(text, inline) {
       (by["dark-factory/implementation"] || {}).state,
       (HOLDOUT_BLOCKING && by["dark-factory/holdout"] && !/not applicable|n\/a/i.test(by["dark-factory/holdout"].desc || "")) ? by["dark-factory/holdout"].state : undefined,
       secResolved ? secResolved.state : undefined,
-      devResolved ? devResolved.state : undefined,
+      // Enabled but no result yet: the review is outstanding, not passed.
+      devResolved ? devResolved.state : (DEVOPS_CHECK ? "pending" : undefined),
     ].filter((v) => v !== undefined);
     if (vals.includes("failure") || vals.includes("error")) return "failure";
     if (vals.includes("pending")) return "pending";
@@ -282,18 +287,27 @@ function countFindings(text, inline) {
         const flagged = [];
         if (secResolved && secResolved.state === "failure") flagged.push(`Security (${secResolved.desc})`);
         if (devResolved && devResolved.state === "failure") flagged.push(`DevOps (${devResolved.desc})`);
-        // When overall is green, note if the advisory holdout is red (it doesn't
-        // block the merge, but the wording shouldn't claim "no findings" if a row is ❌).
-        const holdoutRed = by["dark-factory/holdout"] && by["dark-factory/holdout"].state === "failure"
-          && !/not applicable|n\/a/i.test(by["dark-factory/holdout"].desc || "");
+        // Name only what reported on this PR. A gate that is off, or an agent that never
+        // answered, is listed as "no result" and never as cleared.
+        const holdout = by["dark-factory/holdout"];
+        const holdoutRan = holdout && !/not applicable|n\/a/i.test(holdout.desc || "");
+        const signals = [
+          ["Build", implState],
+          ...(holdoutRan ? [["Holdout", holdout.state]] : []),
+          ["Security Agent", secState],
+          ["DevOps Agent", devResolved ? devResolved.state : undefined],
+        ];
+        const named = (test) => signals.filter(([, s]) => test(s)).map(([name]) => name).join(", ");
+        const passed = named((s) => s === "success"), waiting = named((s) => s === "pending"), notRun = named((s) => !s);
+        const detail = `Passed: ${passed || "none"}.` + (waiting ? ` In progress: ${waiting}.` : "") + (notRun ? ` No result: ${notRun}.` : "");
+        const notes = (holdoutRan && holdout.state === "failure" ? " The holdout gate is below threshold but is ADVISORY (a train/test quality signal, not a merge gate) — review it before merging." : "") +
+          (devInline ? ` The DevOps Agent left ${devInline} inline comment(s) on this commit; the merge step refuses until they are addressed.` : "");
         const verdictLine =
           overall === "failure"
             ? `**Overall: ❌ Changes requested — do NOT merge.** ${flagged.length ? flagged.join(" and ") + " flagged issues" : "One or more checks failed"}. Address the agents' findings (see their inline review comments), push a fix, and the pipeline re-evaluates. This is NOT approved.`
             : overall === "pending"
-              ? "**Overall: ⏳ Security cleared; DevOps review still in progress** — final verdict pending the DevOps release-readiness review. Not yet approved."
-              : holdoutRed
-                ? "**Overall: ✅ Cleared to merge** — the AWS Security & DevOps agents found no blocking issues (build + both agents green). The holdout gate is below threshold but is ADVISORY (a train/test quality signal, not a merge gate) — review it before merging. Human approval still required."
-                : "**Overall: ✅ All checks green** — Build, Holdout, Security, and DevOps agents all cleared with no findings. Looks good to merge (human approval still required).";
+              ? `**Overall: ⏳ Waiting for results.** ${detail}${notes} Not yet approved.`
+              : `**Overall: ✅ No blocking results.** ${detail}${notes} Human approval still required.`;
         const reviewBody = [
           RVMARK,
           shaTag,
