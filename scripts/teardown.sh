@@ -196,6 +196,11 @@ in_cluster() {
   # The webhook Service is applied by `task demo-*`, so no Application owns it. Its
   # finalizer removes the NLB, which needs the load balancer controller running.
   k_delete service -A --field-selector metadata.name=dark-factory-webhook --timeout=600s
+  # Also from `task demo-*`. Argo Events holds the EventBus until its EventSources and
+  # Sensors are gone, and platform-addons removes the controller that clears them.
+  delete_all eventsources.argoproj.io 300s
+  delete_all sensors.argoproj.io 300s
+  delete_all eventbus.argoproj.io 300s
   delete_all workflows.argoproj.io 300s
   delete_all sandboxclaims.extensions.agents.x-k8s.io 300s
   delete_all microvms.lambdamicrovms.services.k8s.aws 300s
@@ -232,6 +237,10 @@ in_cluster() {
   done
 
   step "Delete the platform addons"
+  # Every demo creates ExternalSecrets, one of them in agent-sandbox-system. Only their
+  # controller can clear the finalizer, and platform-addons removes that controller
+  # before the namespace, which would then hang in Terminating.
+  delete_all externalsecrets.external-secrets.io 300s
   delete_app platform-addons 1200s
   require_none "ArgoCD Applications remain, and removing ArgoCD would strand what they own" applications.argoproj.io
 
