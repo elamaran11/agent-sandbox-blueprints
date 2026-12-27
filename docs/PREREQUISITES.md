@@ -133,7 +133,7 @@ magnitude, running continuously:
 aws lambda-microvms list-microvms --region us-west-2 \
   --query "items[?state!='TERMINATED']" --output table
 
-task down     # deletes sandboxes and MicroVMs first, then destroys the cluster
+task down     # deletes sandboxes, substrates and EKS capabilities first, then the cluster
 ```
 
 Do not leave a demo cluster running overnight expecting it to be free — Kata nodes and

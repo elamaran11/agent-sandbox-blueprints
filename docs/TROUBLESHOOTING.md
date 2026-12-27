@@ -100,8 +100,27 @@ kubectl get nodes -l kata-enabled=true      # should scale to zero when idle
 kubectl get nodes -l eks.amazonaws.com/nitro-sandbox=true   # Nitro: empty ~10 min after the last sandbox (unless targetIdle > 0)
 ```
 
-If `task down` fails partway, re-run it — it deletes sandboxes and `Microvm` CRs before
-destroying the cluster so substrate controllers can terminate remote VMs first.
+### `task down` stopped partway
+
+`task down` deletes sandboxes and MicroVMs, then the substrates, the platform addons and
+the EKS capabilities, and only then runs `terraform destroy`. It stops at the first
+timeout or access error, because removing a controller too early leaves its AWS resources
+behind. Fix what the error names and re-run it: steps that already finished are skipped.
+
+| It stopped on | Look at |
+|---|---|
+| An Application that timed out | `kubectl describe application <name> -n argocd`, then the finalizers on the resources it still lists |
+| `lambda-microvm-substrate` | The `<cluster>-microvm-artifacts` bucket. `task down` empties it, but not old versions if you turned versioning on |
+| ACK or KRO resources that remain | Delete them with `kubectl` while the capability is still there. If the capability is already gone, delete the AWS resources by hand |
+| Credentials for another account | Switch to the account the cluster is in |
+| `ResourceInUseException: Cluster has capabilities attached` | You ran `terraform destroy` or `task tf:destroy` directly. Run `task down` |
+
+`task tf:destroy` skips every check. Use it only when the in-cluster resources are already
+cleaned up.
+
+EBS volumes that hold addon data are never deleted. `task down` lists them in its last
+message with the `aws ec2 delete-volume` command for each one; they cost money until you
+run it.
 
 ## ExternalSecret stuck: "could not get secret data from provider"
 
