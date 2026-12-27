@@ -104,7 +104,7 @@ spec:
                 - name: pr-number
                   value: "{{`{{tasks.drive-coder.outputs.parameters.pr-number}}`}}"
 {{- end }}
-{{- if .Values.review.enabled }}
+{{- if and .Values.review.enabled .Values.devopsAgent.enabled }}
           # P3 — independent review gates; both depend on drive-coder.
           - name: devops-gate
             template: devops-gate
@@ -114,6 +114,8 @@ spec:
               parameters:
                 - name: pr-number
                   value: "{{`{{tasks.drive-coder.outputs.parameters.pr-number}}`}}"
+{{- end }}
+{{- if and .Values.review.enabled .Values.securityAgent.enabled }}
           # Security Agent mirrors its App's review into dark-factory/security;
           # it does not wait for devops-gate.
           - name: security-agent
@@ -142,17 +144,20 @@ spec:
 {{- end }}
           - name: status
             template: sticky-status
-            # Depend on BOTH agents (devops-gate + security-agent) plus holdout +
-            # deploy-test so the consolidated verdict is only computed once EVERY
+            # Depend on every ENABLED gate (holdout, devops-gate, security-agent,
+            # deploy-test) so the consolidated verdict is only computed once every
             # signal is terminal — required so a ❌ (and the auto-fix decision) is made
-            # on complete input, and so a clear verdict truly means both agents cleared.
+            # on complete input. With no gate enabled, wait for the coder instead: an
+            # empty list would start this step at once.
             dependencies:
-              {{- if or .Values.holdout.enabled .Values.review.enabled .Values.deployTest.enabled }}
+              {{- if or .Values.holdout.enabled (and .Values.review.enabled .Values.devopsAgent.enabled) (and .Values.review.enabled .Values.securityAgent.enabled) .Values.deployTest.enabled }}
               {{- if .Values.holdout.enabled }}
               - holdout-gate
               {{- end }}
-              {{- if .Values.review.enabled }}
+              {{- if and .Values.review.enabled .Values.devopsAgent.enabled }}
               - devops-gate
+              {{- end }}
+              {{- if and .Values.review.enabled .Values.securityAgent.enabled }}
               - security-agent
               {{- end }}
               {{- if .Values.deployTest.enabled }}
@@ -454,7 +459,7 @@ spec:
               default: "{}"
 {{- end }}
 
-{{- if .Values.review.enabled }}
+{{- if and .Values.review.enabled .Values.devopsAgent.enabled }}
     # ---- 2c. devops-gate (P3, step 1) — wait for the AWS DevOps Agent to clear ----
     # The AWS DevOps Agent release-readiness review is its own GitHub App that
     # auto-reviews every PR and posts a check-run / commit status (its native model
@@ -565,7 +570,9 @@ spec:
             valueFrom:
               path: /tmp/cleared
               default: "false"
+{{- end }}
 
+{{- if and .Values.review.enabled .Values.securityAgent.enabled }}
     # ---- 2d. security-agent (P3) — AWS Security Agent GitHub App ----
     # Runs alongside devops-gate after drive-coder.
     # SINGLE SECURITY SIGNAL = THE REAL AWS SECURITY AGENT BOT.
