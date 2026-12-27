@@ -59,6 +59,10 @@ jobs:
       - name: Vendored subchart archives match _shared
         run: task lint:deps
 
+      # Fake aws, kubectl and terraform: nothing here can reach an account.
+      - name: task down keeps its order and stops on errors
+        run: task lint:teardown
+
   # Each example carries a copy of the shared values tree; keep the copies in
   # sync on the keys they share. Logic lives in scripts/check-values-sync.sh so
   # `task lint:values` runs the same check locally.
