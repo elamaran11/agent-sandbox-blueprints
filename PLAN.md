@@ -345,7 +345,8 @@ A full issue → PR run had not been done at that date. It has since; see the ta
 - **Managed ArgoCD can sync on a fresh deploy.** The capability's own policies do not let
   its role read or write workloads, so every Application sat at `sync=Unknown`. Terraform
   now also associates `AmazonEKSClusterAdminPolicy` with that role
-  (`infrastructure/terraform/capabilities.tf:418`, commit `567e420`). The consequence:
+  (`aws_eks_access_policy_association.argocd_cluster_admin` in
+  `infrastructure/terraform/capabilities.tf`, commit `567e420`). The consequence:
   write access to the GitOps repo is equivalent to cluster-admin on this cluster, so
   protect the branch ArgoCD tracks.
 - **A fresh `terraform apply` no longer fails on the ELB subnet tags**
