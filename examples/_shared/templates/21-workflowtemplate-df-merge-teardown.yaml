@@ -76,10 +76,16 @@ spec:
           - name: PR
             value: "{{`{{workflow.parameters.pr-number}}`}}"
 {{- if .Values.devopsAgent.enabled }}
-          # Require the REAL AWS DevOps Agent check-run (Checks API) green before
-          # merge — merge.js reads both commit statuses and check-runs.
+          # Require the REAL AWS DevOps Agent check green before merge. merge.js reads
+          # both commit statuses and check-runs, and refuses if this one is missing.
+          # Label mode has no App check: the empty name makes merge.js read the coder's
+          # dark-factory/devops status instead.
           - name: DEVOPS_CHECK
-            value: {{ .Values.devopsAgent.checkRunName | quote }}
+{{- if eq .Values.devopsAgent.gate "label" }}
+            value: ""
+{{- else }}
+            value: {{ required "devopsAgent.checkRunName is required when devopsAgent.gate is check" .Values.devopsAgent.checkRunName | quote }}
+{{- end }}
           - name: REQUIRE_DEVOPS
             value: "true"
 {{- else }}

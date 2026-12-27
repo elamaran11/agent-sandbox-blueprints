@@ -7,9 +7,11 @@
 //
 // Env: GH_TOKEN, REPO (owner/name), PR (number).
 //   DEVOPS_CHECK   (optional) the real AWS DevOps Agent check-run name/context to
-//                  require green in check-mode (e.g. aws-devops-agent/release-readiness-review).
-//                  When set, it's added to the required gate and satisfied by EITHER a
-//                  commit status OR a check-run of that name.
+//                  require green in check-mode (e.g. aws-devops-agent/code-change-risk-analysis).
+//                  Satisfied by EITHER a commit status OR a check-run of that name.
+//                  When set and REQUIRE_DEVOPS is true, a missing check refuses the
+//                  merge. Leave it empty in label mode, where the coder's
+//                  dark-factory/devops status is read instead.
 //   REQUIRE_DEVOPS "true"|"false" — whether DevOps clearance is required to merge
 //                  (false in security-only mode). Default true.
 //   SECURITY_CHECK (optional) the real AWS Security Agent GitHub App check-run
@@ -59,8 +61,6 @@ if (REQUIRE_SECURITY && SECURITY_CHECK) REQUIRED.push(SECURITY_CHECK);
 const concToState = (c) => ({ success: "success", neutral: "success", skipped: "success",
   failure: "failure", timed_out: "failure", cancelled: "failure", action_required: "failure" }[c] || "pending");
 
-async function main() {
-  const pr = await api("GET", `/repos/${REPO}/pulls/${PR}`);
 // How many findings an agent bot reported: its declared count, else its inline
 // comments, else 0 if it says it is clean, else null (no verdict in this text).
 // Per-severity counts are summed, so "0 high ... and 2 medium ..." is 2, not 0.
@@ -79,14 +79,16 @@ function countFindings(text, inline) {
   return clean || totals.length || bySeverity.length ? 0 : null;
 }
 
+async function main() {
+  const pr = await api("GET", `/repos/${REPO}/pulls/${PR}`);
   if (pr.state !== "open") { console.log(`[df-merge] PR #${PR} is ${pr.state}, not open — nothing to merge`); return; }
   const sha = pr.head.sha;
   // Read commit statuses AND check-runs (the DevOps Agent uses the Checks API).
-  const st = await api("GET", `/repos/${REPO}/commits/${sha}/status`);
+  const st = await api("GET", `/repos/${REPO}/commits/${sha}/status?per_page=100`);
   const by = {};
   for (const s of st.statuses || []) if (!by[s.context]) by[s.context] = s.state;
   try {
-    const cr = await api("GET", `/repos/${REPO}/commits/${sha}/check-runs`);
+    const cr = await api("GET", `/repos/${REPO}/commits/${sha}/check-runs?per_page=100`);
     for (const c of cr.check_runs || []) {
       const state = c.status === "completed" ? concToState(c.conclusion) : "pending";
       // Prefer a completed check-run's verdict; don't overwrite an existing success.
@@ -96,6 +98,14 @@ function countFindings(text, inline) {
   const notGreen = REQUIRED.filter((c) => by[c] && by[c] !== "success");
   const missing = REQUIRED.filter((c) => !by[c]);
   if (notGreen.length) { console.error(`[df-merge] refusing to merge — not green: ${notGreen.map((c) => `${c}=${by[c]}`).join(", ")}`); process.exit(1); }
+  // The holdout and security statuses are absent when their gate is off, so a missing
+  // one is only logged. The DevOps Agent's check is different: it was asked for by
+  // name, so its absence means no review happened, not that none was wanted.
+  if (REQUIRE_DEVOPS && DEVOPS_CHECK && missing.includes(DEVOPS_CHECK)) {
+    console.error(`[df-merge] refusing to merge — the AWS DevOps Agent check "${DEVOPS_CHECK}" is not on ${sha.slice(0, 7)}. ` +
+      `If the review is still running, approve again once it reports. If the PR shows the check under another name, set devopsAgent.checkRunName to that name (top level and under dark-factory-shared).`);
+    process.exit(1);
+  }
   if (missing.length) console.log(`[df-merge] note: checks not present (treated as skipped): ${missing.join(", ")}`);
 
   // SOURCE-OF-TRUTH GATE: the REAL AWS agent bots review the PR directly and can
@@ -144,7 +154,7 @@ function countFindings(text, inline) {
   await api("PUT", `/repos/${REPO}/pulls/${PR}/merge`, {
     merge_method: "squash",
     commit_title: `${pr.title} (#${PR})`,
-    commit_message: "Merged by Dark Factory after human approval. Autonomously implemented + verified (holdout + security + devops).",
+    commit_message: `Merged by Dark Factory after human approval. Autonomously implemented. Checks green: ${REQUIRED.filter((c) => by[c]).join(", ") || "none reported"}.`,
   });
   console.log(`[df-merge] PR #${PR} merged.`);
   // Best-effort: delete the coder branch now that it's merged.
