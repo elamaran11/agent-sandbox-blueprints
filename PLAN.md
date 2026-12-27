@@ -269,18 +269,18 @@ added with the later substrates.
 | Coder may not run under `kata-fc` (no virtio-fs volume sharing) | VMM matrix has a gap | R5: declare the RuntimeClass, **test it**, publish an honest capability matrix (all 3 installed either way) |
 | Lambda MicroVM is pre-GA (API churn, resume flakiness) | Phase 6 flaky for adopters | Pin versions; ship the recreate-fallback; label clearly as preview |
 | Nitro Sandbox is a private preview (names and limits can change) | Phase 8 blocked without preview access | Label clearly as preview; recheck the samples at launch |
-| External review agents unavailable to public users | Examples not reproducible by outsiders | R7: standalone default gates + manual wiring steps. Not fully met yet: the review gates still wait by default ([#4](https://github.com/elamaran11/agent-sandbox-blueprints/issues/4)) |
+| External review agents unavailable to public users | Examples not reproducible by outsiders | R7: standalone default gates + manual wiring steps. Gates waiting on agents that are not installed is tracked in [#4](https://github.com/elamaran11/agent-sandbox-blueprints/issues/4) |
 | Managed ArgoCD/ACK/KRO capability not enabled in an adopter's account | `task up` fails at phase 1 | Document as an explicit prerequisite with the enable command; fail fast with a clear message |
 | Nested-virt instance availability/quota in target region | Phase 3 blocked | Document required quotas in PREREQUISITES; pick a widely available family |
-| Cost surprise for adopters | Bad first impression | `docs/PREREQUISITES.md` cost estimate + `task down` that actually destroys everything. Not met yet: `task down` can fail ([#5](https://github.com/elamaran11/agent-sandbox-blueprints/issues/5)) |
+| Cost surprise for adopters | Bad first impression | `docs/PREREQUISITES.md` cost estimate + `task down` that actually destroys everything. `task down` failing on attached EKS capabilities is tracked in [#5](https://github.com/elamaran11/agent-sandbox-blueprints/issues/5) |
 
 ---
 
 ## 11. Immediate next step
 
-The code for every phase in §7 is on `main`. Next are the open gaps at the end of §12,
-starting with [#4](https://github.com/elamaran11/agent-sandbox-blueprints/issues/4) and
-[#5](https://github.com/elamaran11/agent-sandbox-blueprints/issues/5).
+The code for every phase in §7 is on `main`. What follows is the
+list of gaps at the end of §12. Where an entry links an issue, the issue holds its
+current state.
 
 ---
 
@@ -369,8 +369,8 @@ A full issue → PR run had not been done at that date. It has since; see the ta
 - **`repoURL` no longer pinned to one fork** in the bootstrap manifests.
 - **CI added** (`.github/workflows/ci.yml`): terraform fmt/validate, chart renders,
   secret + leak scans, and a values-in-sync job.
-- **Review agent flags default off** (`securityAgent.enabled`, `devopsAgent.enabled`), but
-  the gate steps do not read them yet; see #4 below.
+- **Review agent flags default off** (`securityAgent.enabled`, `devopsAgent.enabled`).
+  Whether the gate steps follow those flags is tracked in #4, below.
 - **Sensor label routing:** `dark-factory` → `df-run` (Kata), `darkfactory-lambda` →
   `df-run-lambda`, `darkfactory-nitro` → `df-run-nitro`, `darkfactory-agentcore` →
   `df-run-agentcore`. Each example ships only its own WorkflowTemplate, so deploying one
@@ -400,14 +400,15 @@ A full issue → PR run had not been done at that date. It has since; see the ta
 [docs/ROADMAP.md](docs/ROADMAP.md#known-gaps-as-of-the-first-verified-end-to-end-runs) has
 the full list. The ones that matter most here:
 
-- **Review gates wait their full deadline when the review agents are not installed**
-  ([#4](https://github.com/elamaran11/agent-sandbox-blueprints/issues/4), open). The gate
-  steps follow `review.enabled`, which defaults to `true`, not `securityAgent.enabled` or
-  `devopsAgent.enabled`. Until it is fixed, set `review.enabled: false` in `values.yaml`.
-- **`task down` can fail because the EKS capabilities stay attached**
-  ([#5](https://github.com/elamaran11/agent-sandbox-blueprints/issues/5), open). Terraform
-  leaves them enabled on destroy, so `DeleteCluster` is refused. Workaround: delete the
-  three capabilities with the AWS CLI, wait until none are listed, then run it again.
+- **Review gates waiting their full deadline when the review agents are not installed:**
+  tracked in [#4](https://github.com/elamaran11/agent-sandbox-blueprints/issues/4), which
+  holds the current state; the change is in
+  [PR #6](https://github.com/elamaran11/agent-sandbox-blueprints/pull/6). On a checkout
+  without it, set `review.enabled: false` in `values.yaml`.
+- **`task down` failing because the EKS capabilities are still attached to the cluster:**
+  tracked in [#5](https://github.com/elamaran11/agent-sandbox-blueprints/issues/5), which
+  holds the current state. On a checkout without the fix, delete the capabilities with the
+  AWS CLI, wait until none are listed, then run `task down` again.
 - **A PR comment does not start a fix round** (ROADMAP #8). The Sensor drops the event on a
   filter error. Submit `df-iterate` directly instead.
 - **The values trees are duplicated:** `_shared/values.yaml` plus four `defaults.yaml`,
