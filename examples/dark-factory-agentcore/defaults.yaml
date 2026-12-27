@@ -216,8 +216,8 @@ securityAgent:
     # or check-run. So there's nothing for checkRunName/checkContext to match — leave
     # them empty and don't require them in the merge gate. The merge gate uses the
     # headless dark-factory/security signal; the App's inline comments are the visible
-    # bot review. If your setup posts a Security check/status, set these + flip
-    # REQUIRE_SECURITY (21-workflowtemplate) to "true" to gate the merge on it.
+    # bot review. If your setup posts a Security check/status, set these: the merge
+    # then requires that check too while the Security Agent gate runs.
     checkContext: ""
     checkRunName: ""
     waitSeconds: 900
