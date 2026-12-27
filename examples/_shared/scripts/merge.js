@@ -18,10 +18,10 @@
 //                  name/context (e.g. aws-security-agent/code-review). When set +
 //                  REQUIRE_SECURITY, a Security Agent BLOCK/failure blocks the merge.
 //                  Satisfied by EITHER a commit status OR a check-run of that name.
-//   REQUIRE_SECURITY "true"|"false" — require the App's check green to merge.
-//                  Default false so nothing blocks until the App is actually
-//                  installed and posting a check (avoids waiting on a check that
-//                  never arrives). Our advisory dark-factory/security is always required.
+//   REQUIRE_SECURITY "true"|"false" — true when the Security Agent gate runs. A missing
+//                  dark-factory/security (or SECURITY_CHECK, if set) then refuses the
+//                  merge. Default false. A dark-factory/security status that is present
+//                  must be green either way.
 const https = require("https");
 const { GH_TOKEN, REPO, PR } = process.env;
 const DEVOPS_CHECK = process.env.DEVOPS_CHECK || "";
@@ -106,14 +106,19 @@ async function main() {
   const notGreen = REQUIRED.filter((c) => by[c] && by[c] !== "success");
   const missing = REQUIRED.filter((c) => !by[c]);
   if (notGreen.length) { console.error(`[df-merge] refusing to merge — not green: ${notGreen.map((c) => `${c}=${by[c]}`).join(", ")}`); process.exit(1); }
-  // The holdout and security statuses are absent when their gate is off, so a missing
-  // one is only logged. The DevOps Agent's check is different: it was asked for by
-  // name, so its absence means no review happened, not that none was wanted.
-  if (REQUIRE_DEVOPS && DEVOPS_CHECK && missing.includes(DEVOPS_CHECK)) {
-    console.error(`[df-merge] refusing to merge — the AWS DevOps Agent check "${DEVOPS_CHECK}" is not on ${sha.slice(0, 7)}. ` +
-      `If the review is still running, approve again once it reports. If the PR shows the check under another name, set devopsAgent.checkRunName to that name (top level and under dark-factory-shared).`);
-    process.exit(1);
+  // A gate that is off posts nothing, so a missing status is normally only logged. When
+  // an agent's gate runs, its absence means no review happened, not that none was wanted.
+  const awaited = [];
+  if (REQUIRE_DEVOPS && DEVOPS_CHECK) awaited.push(["DevOps", DEVOPS_CHECK, "devopsAgent.checkRunName"]);
+  if (REQUIRE_SECURITY) awaited.push(["Security", "dark-factory/security", ""]);
+  if (REQUIRE_SECURITY && SECURITY_CHECK) awaited.push(["Security", SECURITY_CHECK, "securityAgent.app.checkRunName"]);
+  const absent = awaited.filter(([, check]) => missing.includes(check));
+  for (const [agent, check, key] of absent) {
+    console.error(`[df-merge] refusing to merge — the AWS ${agent} Agent check "${check}" is not on ${sha.slice(0, 7)}. ` +
+      `If the review is still running, approve again once it reports.` +
+      (key ? ` If the PR shows the check under another name, set ${key} to that name (top level and under dark-factory-shared).` : ""));
   }
+  if (absent.length) process.exit(1);
   if (missing.length) console.log(`[df-merge] note: checks not present (treated as skipped): ${missing.join(", ")}`);
 
   // SOURCE-OF-TRUTH GATE: the REAL AWS agent bots review the PR directly and can
