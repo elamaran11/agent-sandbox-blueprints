@@ -100,8 +100,42 @@ kubectl get nodes -l kata-enabled=true      # should scale to zero when idle
 kubectl get nodes -l eks.amazonaws.com/nitro-sandbox=true   # Nitro: empty ~10 min after the last sandbox (unless targetIdle > 0)
 ```
 
-If `task down` fails partway, re-run it — it deletes sandboxes and `Microvm` CRs before
-destroying the cluster so substrate controllers can terminate remote VMs first.
+### `task down` stopped partway
+
+`task down` deletes sandboxes and MicroVMs, then the substrates, the platform addons and
+the EKS capabilities, and only then runs `terraform destroy`. It stops at the first
+timeout or access error, because removing a controller too early leaves its AWS resources
+behind. Fix what the error names and re-run it: steps that already finished are skipped.
+
+| It stopped on | Look at |
+|---|---|
+| An Application that timed out | `kubectl describe application <name> -n argocd`, then the finalizers on the resources it still lists |
+| `lambda-microvm-substrate` | The `<cluster>-microvm-artifacts` bucket. `task down` empties it, but not old versions if you turned versioning on |
+| ACK or KRO resources that remain | Delete them with `kubectl` while the capability is still there. If the capability is already gone, delete the AWS resources by hand |
+| ExternalSecrets, EventSources, Sensors or the EventBus | Their controller must be running to clear the finalizer: `kubectl get pods -n external-secrets` and `-n argo-events`. If it is already gone, clear the finalizer yourself: `kubectl patch <kind> <name> -n <namespace> --type=merge -p '{"metadata":{"finalizers":null}}'` |
+| Credentials for another account | Switch to the account the cluster was created in |
+| It cannot tell which account the state belongs to | Nothing left in the Terraform state names an account. Check `terraform state list`, then run `terraform destroy` yourself |
+| `terraform destroy` cannot delete the AgentCore security group or its subnets | In VPC mode AWS can keep the runtime's network interfaces for [up to eight hours](../agentcore/README.md). Do not detach them. Wait until they disappear, then re-run `task down` |
+| `ResourceInUseException: Cluster has capabilities attached` | You ran `terraform destroy` or `task tf:destroy` directly. Run `task down` |
+
+`task tf:destroy` only checks the AWS account, not what is still running in the cluster.
+Use it only when the in-cluster resources are already cleaned up.
+
+### What `task down` leaves behind
+
+- **EBS volumes with addon data.** The last message lists them with the
+  `aws ec2 delete-volume` command for each one. They cost money until you run it.
+- **CloudWatch log groups** of the Lambda MicroVMs and the AgentCore runtime. They keep
+  your run logs, and stored logs cost money. The AgentCore names contain the cluster name
+  with underscores instead of hyphens. To find and delete them:
+
+  ```bash
+  aws logs describe-log-groups --region us-west-2 --query 'logGroups[].logGroupName' \
+    --log-group-name-prefix /aws/lambda/microvms/<cluster>-image
+  aws logs describe-log-groups --region us-west-2 --query 'logGroups[].logGroupName' \
+    --log-group-name-prefix /aws/bedrock-agentcore/runtimes/<cluster_with_underscores>_dark_factory
+  aws logs delete-log-group --region us-west-2 --log-group-name <name>
+  ```
 
 ## ExternalSecret stuck: "could not get secret data from provider"
 
