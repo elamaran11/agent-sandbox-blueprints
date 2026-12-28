@@ -7,19 +7,21 @@
 //
 // Env: GH_TOKEN, REPO (owner/name), PR (number).
 //   DEVOPS_CHECK   (optional) the real AWS DevOps Agent check-run name/context to
-//                  require green in check-mode (e.g. aws-devops-agent/release-readiness-review).
-//                  When set, it's added to the required gate and satisfied by EITHER a
-//                  commit status OR a check-run of that name.
+//                  require green in check-mode (e.g. aws-devops-agent/code-change-risk-analysis).
+//                  Satisfied by EITHER a commit status OR a check-run of that name.
+//                  When set and REQUIRE_DEVOPS is true, a missing check refuses the
+//                  merge. Leave it empty in label mode, where the coder's
+//                  dark-factory/devops status is read instead.
 //   REQUIRE_DEVOPS "true"|"false" — whether DevOps clearance is required to merge
 //                  (false in security-only mode). Default true.
 //   SECURITY_CHECK (optional) the real AWS Security Agent GitHub App check-run
 //                  name/context (e.g. aws-security-agent/code-review). When set +
 //                  REQUIRE_SECURITY, a Security Agent BLOCK/failure blocks the merge.
 //                  Satisfied by EITHER a commit status OR a check-run of that name.
-//   REQUIRE_SECURITY "true"|"false" — require the App's check green to merge.
-//                  Default false so nothing blocks until the App is actually
-//                  installed and posting a check (avoids waiting on a check that
-//                  never arrives). Our advisory dark-factory/security is always required.
+//   REQUIRE_SECURITY "true"|"false" — true when the Security Agent gate runs. A missing
+//                  dark-factory/security (or SECURITY_CHECK, if set) then refuses the
+//                  merge. Default false. A dark-factory/security status that is present
+//                  must be green either way.
 const https = require("https");
 const { GH_TOKEN, REPO, PR } = process.env;
 const DEVOPS_CHECK = process.env.DEVOPS_CHECK || "";
@@ -59,16 +61,42 @@ if (REQUIRE_SECURITY && SECURITY_CHECK) REQUIRED.push(SECURITY_CHECK);
 const concToState = (c) => ({ success: "success", neutral: "success", skipped: "success",
   failure: "failure", timed_out: "failure", cancelled: "failure", action_required: "failure" }[c] || "pending");
 
+// How many problems an agent bot reported: its declared count, else its inline
+// comments, else "unclear" if it reports some without a readable count, else 0 if it
+// says it is clean, else null (no verdict in this text). A non-zero count of findings,
+// issues or vulnerabilities always outranks clean wording such as "looks good".
+// Per-severity counts are summed, so "0 high ... and 2 medium ..." is 2, not 0.
+// Keep this function identical in merge.js, security-wait.js and status.js: each
+// script is mounted on its own, so they cannot share a module.
+function countFindings(text, inline) {
+  const t = (text || "").toLowerCase().replace(/[*_`[\]]/g, "");
+  // The lookaheads skip coverage wording: "top 10 vulnerabilities", "8 issue types".
+  const noun = "(?:findings?|issues?|vulnerabilit(?:y|ies))\\b(?! (?:categor|class|type))";
+  const words = "[ \\t]+(?:(?!(?:no|zero|without|files?|lines?)\\b)[a-z-]+,?[ \\t]+){0,4}";
+  const severity = "(?:critical|high|medium|low|informational)";
+  const nums = (re) => [...t.matchAll(new RegExp(re, "gm"))].map((m) => parseInt(m[1], 10));
+  const totals = nums(`(?<!top )\\b(\\d+)\\+?${words}${noun}`);
+  const bySeverity = new RegExp(noun).test(t)
+    ? nums(`\\b(\\d+)[ \\t]+${severity}(?=-severity|[ \\t]*(?:$|[,;.:)|]|and\\b|or\\b|severity|${noun}))`) : [];
+  const declared = Math.max(0, ...totals, bySeverity.reduce((a, b) => a + b, 0));
+  if (declared > 0) return declared;
+  if (inline > 0) return inline;
+  const some = "(?:one|two|three|four|five|six|seven|eight|nine|ten|several|multiple|many|some|few|(?:found|identified|detected) an?)";
+  if (new RegExp(`\\b${some}${words}${noun}|\\b(?:${noun}|${severity})[ \\t]*[:=(][ \\t]*0*[1-9]`).test(t)) return "unclear";
+  const clean = /no (issues identified|findings(?! (were )?suppressed)|security issues)|no issues were|looks good|lgtm/.test(t);
+  return clean || totals.length || bySeverity.length ? 0 : null;
+}
+
 async function main() {
   const pr = await api("GET", `/repos/${REPO}/pulls/${PR}`);
   if (pr.state !== "open") { console.log(`[df-merge] PR #${PR} is ${pr.state}, not open — nothing to merge`); return; }
   const sha = pr.head.sha;
   // Read commit statuses AND check-runs (the DevOps Agent uses the Checks API).
-  const st = await api("GET", `/repos/${REPO}/commits/${sha}/status`);
+  const st = await api("GET", `/repos/${REPO}/commits/${sha}/status?per_page=100`);
   const by = {};
   for (const s of st.statuses || []) if (!by[s.context]) by[s.context] = s.state;
   try {
-    const cr = await api("GET", `/repos/${REPO}/commits/${sha}/check-runs`);
+    const cr = await api("GET", `/repos/${REPO}/commits/${sha}/check-runs?per_page=100`);
     for (const c of cr.check_runs || []) {
       const state = c.status === "completed" ? concToState(c.conclusion) : "pending";
       // Prefer a completed check-run's verdict; don't overwrite an existing success.
@@ -78,6 +106,19 @@ async function main() {
   const notGreen = REQUIRED.filter((c) => by[c] && by[c] !== "success");
   const missing = REQUIRED.filter((c) => !by[c]);
   if (notGreen.length) { console.error(`[df-merge] refusing to merge — not green: ${notGreen.map((c) => `${c}=${by[c]}`).join(", ")}`); process.exit(1); }
+  // A gate that is off posts nothing, so a missing status is normally only logged. When
+  // an agent's gate runs, its absence means no review happened, not that none was wanted.
+  const awaited = [];
+  if (REQUIRE_DEVOPS && DEVOPS_CHECK) awaited.push(["DevOps", DEVOPS_CHECK, "devopsAgent.checkRunName"]);
+  if (REQUIRE_SECURITY) awaited.push(["Security", "dark-factory/security", ""]);
+  if (REQUIRE_SECURITY && SECURITY_CHECK) awaited.push(["Security", SECURITY_CHECK, "securityAgent.app.checkRunName"]);
+  const absent = awaited.filter(([, check]) => missing.includes(check));
+  for (const [agent, check, key] of absent) {
+    console.error(`[df-merge] refusing to merge — the AWS ${agent} Agent check "${check}" is not on ${sha.slice(0, 7)}. ` +
+      `If the review is still running, approve again once it reports.` +
+      (key ? ` If the PR shows the check under another name, set ${key} to that name (top level and under dark-factory-shared).` : ""));
+  }
+  if (absent.length) process.exit(1);
   if (missing.length) console.log(`[df-merge] note: checks not present (treated as skipped): ${missing.join(", ")}`);
 
   // SOURCE-OF-TRUTH GATE: the REAL AWS agent bots review the PR directly and can
@@ -110,20 +151,12 @@ async function main() {
     const botFindings = (pred) => {
       const rv = reviews.filter((r) => pred((r.user || {}).login)).slice(-1)[0];
       const inline = comments.filter((c) => pred((c.user || {}).login)).length;
-      const body = rv ? (rv.body || "") : "";
-      const m = body.toLowerCase().match(/(\d+)\s+(?:medium|high|low|critical|informational)?[- ]?severity?\s*finding/) ||
-                body.toLowerCase().match(/\b(\d+)\s+finding/);
-      const declared = m ? parseInt(m[1], 10) : null;
-      const saysClean = /no (issues identified|findings|security issues)|looks good|lgtm/i.test(body);
-      if (declared !== null) return declared;
-      if (saysClean) return 0;
-      return inline; // unclassified review + inline comments = treat as findings
+      return countFindings(rv && rv.body, inline) || 0;
     };
     const secN = botFindings(isSecBot), devN = botFindings(isDevBot);
-    if (secN > 0 || devN > 0) {
-      const parts = [];
-      if (secN > 0) parts.push(`Security agent: ${secN} finding(s)`);
-      if (devN > 0) parts.push(`DevOps agent: ${devN} finding(s)`);
+    const parts = [["Security", secN], ["DevOps", devN]].filter(([, n]) => n)
+      .map(([agent, n]) => `${agent} agent: ${n === "unclear" ? "reports problems, count unclear" : `${n} finding(s)`}`);
+    if (parts.length) {
       console.error(`[df-merge] refusing to merge — AWS agent bot flagged findings (${parts.join("; ")}). Address them and re-approve.`);
       process.exit(1);
     }
@@ -133,7 +166,7 @@ async function main() {
   await api("PUT", `/repos/${REPO}/pulls/${PR}/merge`, {
     merge_method: "squash",
     commit_title: `${pr.title} (#${PR})`,
-    commit_message: "Merged by Dark Factory after human approval. Autonomously implemented + verified (holdout + security + devops).",
+    commit_message: `Merged by Dark Factory after human approval. Autonomously implemented. Checks green: ${REQUIRED.filter((c) => by[c]).join(", ") || "none reported"}.`,
   });
   console.log(`[df-merge] PR #${PR} merged.`);
   // Best-effort: delete the coder branch now that it's merged.

@@ -122,7 +122,7 @@ holdout:
 #   1. AWS DevOps Agent — Release Readiness code review (cross-repo deps,
 #      standards, access-control, build+test in an AWS-managed env → BLOCK /
 #      Proceed-with-Caution / Safe-to-Release). Connected via its GitHub App; it
-#      auto-reviews each PR and posts the aws-devops-agent/release-readiness-review
+#      auto-reviews each PR and posts the aws-devops-agent/code-change-risk-analysis
 #      check. The df-run `devops-gate` step waits for that check. (Operational
 #      Readiness / incident-SRE is a separate capability, out of scope here.)
 #   2. AWS Security Agent — code security review (OWASP Top 10, secrets, IAM
@@ -216,8 +216,8 @@ securityAgent:
     # or check-run. So there's nothing for checkRunName/checkContext to match — leave
     # them empty and don't require them in the merge gate. The merge gate uses the
     # headless dark-factory/security signal; the App's inline comments are the visible
-    # bot review. If your setup posts a Security check/status, set these + flip
-    # REQUIRE_SECURITY (21-workflowtemplate) to "true" to gate the merge on it.
+    # bot review. If your setup posts a Security check/status, set these: the merge
+    # then requires that check too while the Security Agent gate runs.
     checkContext: ""
     checkRunName: ""
     waitSeconds: 900
@@ -241,17 +241,19 @@ devopsAgent:
   #           via the coding-agent plugin instead of the App).
   gate: check
   # Regex matched against check-run names / status contexts the DevOps Agent posts.
-  # CONFIRMED (internal DevSecOps walkthrough): the native GitHub check is
-  # "aws-devops-agent/release-readiness-review". Keep the broader alternation as a
-  # safety net in case the check context varies by environment.
+  # Reviews since 2026-11-17 post "aws-devops-agent/code-change-risk-analysis";
+  # older ones posted "aws-devops-agent/release-readiness-review". The broader
+  # alternation matches both, and is a safety net if the name changes again.
   # NOTE: JS RegExp — do NOT use a (?i) inline flag (Python/Go syntax; throws
   # "Invalid group" in node). Case-insensitivity is applied via the `i` flag in
   # the gate script's `new RegExp(CHECK_CONTEXT, "i")`.
-  checkContext: "(aws-devops-agent/release-readiness-review|devops[- ]?agent|release[- ]?readiness)"
+  checkContext: "(aws-devops-agent/code-change-risk-analysis|devops[- ]?agent|release[- ]?readiness)"
   # EXACT check-run name (Checks API) the DevOps Agent posts — used by the sticky
   # status (status.js) + the merge gate (merge.js) to read/require the real verdict.
   # This is the precise name (not a regex); tune if your environment reports a different name.
-  checkRunName: "aws-devops-agent/release-readiness-review"
+  # In gate: check, the merge is REFUSED when this check is missing from the PR head.
+  # merge.js reads the copy under dark-factory-shared, so set overrides at both scopes.
+  checkRunName: "aws-devops-agent/code-change-risk-analysis"
   # How long devops-gate waits for the DevOps Agent to post its verdict. The
   # managed review typically completes in ~8-10 min (docs), so allow headroom.
   waitSeconds: 900

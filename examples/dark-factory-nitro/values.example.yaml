@@ -21,7 +21,11 @@ trigger:
 # ConfigMaps render inside the dark-factory-shared subchart, and a parent-scope
 # value never reaches a subchart: without this block they would keep
 # defaults.yaml's repo, and the holdout gate would mount a ConfigMap that was
-# never rendered. Keep the two blocks identical.
+# never rendered. Keep the two trigger blocks identical.
+#
+# The merge step is in the subchart too, so it reads the review switches from here.
+# Set review, devopsAgent and securityAgent to the same values as further down:
+# with an agent on only there, the merge would not wait for its result.
 dark-factory-shared:
   trigger:
     argoEvents:
@@ -31,6 +35,13 @@ dark-factory-shared:
             - your-sandbox-repo
       webhookUrl: ""
       serviceType: LoadBalancer
+  review:
+    enabled: true
+  securityAgent:
+    enabled: false
+  devopsAgent:
+    enabled: false
+    gate: check
 
 # Which agentic CLI runs in the sandbox. Both are baked into the coder image.
 coder:
@@ -51,6 +62,10 @@ securityAgent:
 devopsAgent:
   enabled: false
   gate: check             # wait for the DevOps Agent App's check-run
+
+# Set these three switches to the same values under dark-factory-shared above.
+review:
+  enabled: true           # false turns both review gates off
 
 # ── Gates ────────────────────────────────────────────────────────────────────
 holdout:

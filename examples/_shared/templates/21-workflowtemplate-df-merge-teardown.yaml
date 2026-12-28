@@ -75,25 +75,35 @@ spec:
             value: "{{`{{workflow.parameters.repo}}`}}"
           - name: PR
             value: "{{`{{workflow.parameters.pr-number}}`}}"
-{{- if .Values.devopsAgent.enabled }}
-          # Require the REAL AWS DevOps Agent check-run (Checks API) green before
-          # merge — merge.js reads both commit statuses and check-runs.
+{{- if and .Values.review.enabled .Values.devopsAgent.enabled }}
+          # Require the REAL AWS DevOps Agent check green before merge. merge.js reads
+          # both commit statuses and check-runs, and refuses if this one is missing.
+          # Label mode has no App check: the empty name makes merge.js read the coder's
+          # dark-factory/devops status instead.
           - name: DEVOPS_CHECK
-            value: {{ .Values.devopsAgent.checkRunName | quote }}
+{{- if eq .Values.devopsAgent.gate "label" }}
+            value: ""
+{{- else }}
+            value: {{ required "devopsAgent.checkRunName is required when devopsAgent.gate is check" .Values.devopsAgent.checkRunName | quote }}
+{{- end }}
           - name: REQUIRE_DEVOPS
             value: "true"
 {{- else }}
           - name: REQUIRE_DEVOPS
             value: "false"
 {{- end }}
-{{- if and .Values.securityAgent.app .Values.securityAgent.app.enabled }}
-          # Require the REAL AWS Security Agent GitHub App check green before merge
-          # so a Security BLOCK can't be merged past (in addition to the advisory
-          # dark-factory/security from the headless path — both run).
-          - name: SECURITY_CHECK
-            value: {{ .Values.securityAgent.app.checkRunName | quote }}
+{{- if and .Values.review.enabled .Values.securityAgent.enabled }}
+          # The security-agent gate runs, so refuse if its dark-factory/security status
+          # is missing. If the App also posts its own check, require that too.
           - name: REQUIRE_SECURITY
             value: "true"
+{{- if and .Values.securityAgent.app .Values.securityAgent.app.enabled }}
+          - name: SECURITY_CHECK
+            value: {{ .Values.securityAgent.app.checkRunName | quote }}
+{{- end }}
+{{- else }}
+          - name: REQUIRE_SECURITY
+            value: "false"
 {{- end }}
         volumeMounts:
           - name: review-script

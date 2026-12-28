@@ -15,7 +15,7 @@ metadata:
   namespace: {{ .Values.argo.namespace }}
   labels:
     {{- include "dark-factory.labels" . | nindent 4 }}
-{{- if .Values.securityAgent.enabled }}
+{{- if and .Values.securityAgent.enabled .Values.securityAgent.irsaRoleArn }}
   annotations:
     # IRSA: the df-run security-agent step assumes this role to call the AWS
     # Security Agent API + stage diffs in S3. Role + trust are committed Terraform

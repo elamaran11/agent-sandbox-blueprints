@@ -14,7 +14,8 @@ trigger:
     serviceType: LoadBalancer
 
 # The EventSource and Sensor are in the shared chart. Keep its trigger settings
-# in sync with the parent chart and enable the DevOps result at both scopes.
+# in sync with the parent chart and set the review switches below to the
+# same values at both scopes: the merge step is in the shared chart and reads these.
 dark-factory-shared:
   trigger:
     argoEvents:
@@ -24,9 +25,13 @@ dark-factory-shared:
             - your-sandbox-repo
       webhookUrl: ""
       serviceType: LoadBalancer
+  review:
+    enabled: true
+  securityAgent:
+    enabled: false
   devopsAgent:
     enabled: false
-    checkRunName: "aws-devops-agent/code-change-risk-analysis"  # reviews since 2026-11-17
+    gate: check
 
 # The coder runs in a disposable AgentCore Runtime session (direct Bedrock).
 agentcore:
@@ -50,7 +55,10 @@ securityAgent:
 devopsAgent:
   enabled: false
   gate: check             # wait for the DevOps Agent App's commit status
-  checkRunName: "aws-devops-agent/code-change-risk-analysis"  # reviews since 2026-11-17
+
+# Set these three switches to the same values under dark-factory-shared above.
+review:
+  enabled: true           # false turns both review gates off
 
 # ── Gates ────────────────────────────────────────────────────────────────────
 holdout:

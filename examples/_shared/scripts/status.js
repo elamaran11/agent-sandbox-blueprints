@@ -7,8 +7,9 @@
 //
 // Env: GH_TOKEN, REPO (owner/name), BRANCH (df/issue-N).
 //   DEVOPS_CHECK (optional) real AWS DevOps Agent check-run name (Checks API), e.g.
-//                aws-devops-agent/release-readiness-review. The DevOps row reads it
-//                from check-runs (not commit statuses) so the real verdict shows.
+//                aws-devops-agent/code-change-risk-analysis. The DevOps row reads it
+//                from a commit status or check-run on the PR head. Set only when
+//                the DevOps Agent is enabled, so set-but-absent shows as pending.
 //   SECURITY_CHECK (optional) real AWS Security Agent GitHub App check-run name.
 //                When present on the PR, the Security row shows the App's inline-bot
 //                verdict; otherwise it falls back to our headless dark-factory/security.
@@ -56,6 +57,32 @@ function api(method, path, body) {
 const MARKER = "<!-- dark-factory:status -->";
 const icon = (s) => (s === "success" ? "✅" : s === "failure" || s === "error" ? "❌" : s === "pending" ? "⏳" : "⬜");
 
+// How many problems an agent bot reported: its declared count, else its inline
+// comments, else "unclear" if it reports some without a readable count, else 0 if it
+// says it is clean, else null (no verdict in this text). A non-zero count of findings,
+// issues or vulnerabilities always outranks clean wording such as "looks good".
+// Per-severity counts are summed, so "0 high ... and 2 medium ..." is 2, not 0.
+// Keep this function identical in merge.js, security-wait.js and status.js: each
+// script is mounted on its own, so they cannot share a module.
+function countFindings(text, inline) {
+  const t = (text || "").toLowerCase().replace(/[*_`[\]]/g, "");
+  // The lookaheads skip coverage wording: "top 10 vulnerabilities", "8 issue types".
+  const noun = "(?:findings?|issues?|vulnerabilit(?:y|ies))\\b(?! (?:categor|class|type))";
+  const words = "[ \\t]+(?:(?!(?:no|zero|without|files?|lines?)\\b)[a-z-]+,?[ \\t]+){0,4}";
+  const severity = "(?:critical|high|medium|low|informational)";
+  const nums = (re) => [...t.matchAll(new RegExp(re, "gm"))].map((m) => parseInt(m[1], 10));
+  const totals = nums(`(?<!top )\\b(\\d+)\\+?${words}${noun}`);
+  const bySeverity = new RegExp(noun).test(t)
+    ? nums(`\\b(\\d+)[ \\t]+${severity}(?=-severity|[ \\t]*(?:$|[,;.:)|]|and\\b|or\\b|severity|${noun}))`) : [];
+  const declared = Math.max(0, ...totals, bySeverity.reduce((a, b) => a + b, 0));
+  if (declared > 0) return declared;
+  if (inline > 0) return inline;
+  const some = "(?:one|two|three|four|five|six|seven|eight|nine|ten|several|multiple|many|some|few|(?:found|identified|detected) an?)";
+  if (new RegExp(`\\b${some}${words}${noun}|\\b(?:${noun}|${severity})[ \\t]*[:=(][ \\t]*0*[1-9]`).test(t)) return "unclear";
+  const clean = /no (issues identified|findings(?! (were )?suppressed)|security issues)|no issues were|looks good|lgtm/.test(t);
+  return clean || totals.length || bySeverity.length ? 0 : null;
+}
+
 async function main() {
   const owner = REPO.split("/")[0];
   const prs = await api("GET", `/repos/${REPO}/pulls?head=${owner}:${BRANCH}&state=open`);
@@ -83,14 +110,14 @@ async function main() {
       for (const s of st.statuses || []) {
         if (seen[s.context]) continue;
         seen[s.context] = 1;
-        by[s.context] = { state: s.state, desc: s.description || "", url: s.target_url || "" };
+        by[s.context] = { state: s.state, desc: s.description || "", url: s.target_url || "", sha };
       }
     } catch (e) { /* skip this commit */ }
     try {
       const cr = await api("GET", `/repos/${REPO}/commits/${sha}/check-runs`);
       for (const c of cr.check_runs || []) {
         const state = c.status === "completed" ? concToState(c.conclusion) : "pending";
-        by[c.name] = { state, desc: (c.output && c.output.title) || c.conclusion || c.status };
+        by[c.name] = { state, desc: (c.output && c.output.title) || c.conclusion || c.status, sha };
       }
     } catch (e) { /* non-fatal */ }
   }
@@ -127,7 +154,8 @@ async function main() {
   const headSha = pr.head.sha;
   const forHead = (item) => (item.commit_id ? item.commit_id === headSha : true);
   const latestBotReview = (pred) => (reviews.filter((r) => pred((r.user || {}).login || "") && forHead(r)).slice(-1)[0]) || null;
-  const inlineCountBy = (pred) => prComments.filter((c) => pred((c.user || {}).login || "") && forHead(c)).length;
+  // original_commit_id: GitHub moves commit_id to the new head on a carried-forward comment.
+  const inlineCountBy = (pred) => prComments.filter((c) => pred((c.user || {}).login || "") && (c.original_commit_id || c.commit_id) === headSha).length;
   const isSecBot = (l) => /^aws-security-agent(\[bot\]|-.*\[bot\])?$/i.test(l) || /security-agent/i.test(l) && /\[bot\]/i.test(l);
   const isDevBot = (l) => /aws-devops-agent/i.test(l) && /\[bot\]/i.test(l);
 
@@ -135,18 +163,11 @@ async function main() {
   // more findings → failure; an explicit "no findings / no issues" → success; a bot
   // that only said it's "reviewing…" (no verdict yet) → pending.
   const parseAgentVerdict = (body, inlineFindings) => {
-    const b = (body || "").toLowerCase();
-    const m = b.match(/(\d+)\s+(?:medium|high|low|critical|informational)?[- ]?severity?\s*finding/) ||
-              b.match(/identified\s+\*{0,2}(\d+)\b[^.]*finding/) || b.match(/\b(\d+)\s+finding/);
-    const declaredNum = m ? parseInt(m[1], 10) : null;
-    const saysClean = /no (issues identified|findings|security issues)|no issues were|looks good|lgtm/i.test(body || "");
-    const stillReviewing = /is reviewing|will post feedback|analysis in progress/i.test(body || "") && declaredNum === null && !saysClean;
-    const n = declaredNum !== null ? declaredNum : (inlineFindings > 0 ? inlineFindings : 0);
-    if (stillReviewing) return { state: "pending", desc: "review in progress", n: null };
+    if (/is reviewing|will post feedback|analysis in progress/i.test(body || "") && countFindings(body, 0) === null) return { state: "pending", desc: "review in progress", n: null };
+    const n = countFindings(body, inlineFindings);
+    if (n === "unclear") return { state: "pending", desc: "reports problems, count unclear — read the review", n: null };
     if (n > 0) return { state: "failure", desc: `${n} finding(s) — changes requested`, n };
-    if (saysClean || (declaredNum === 0)) return { state: "success", desc: "no findings", n: 0 };
-    // A bot review with a body we couldn't classify + inline comments = treat as findings.
-    if (inlineFindings > 0) return { state: "failure", desc: `${inlineFindings} finding(s) — changes requested`, n: inlineFindings };
+    if (n === 0) return { state: "success", desc: "no findings", n: 0 };
     return null; // no usable bot signal
   };
 
@@ -171,7 +192,10 @@ async function main() {
   // (change approved / BLOCK / proceed-with-caution) — that IS the real bot. But it
   // also posts inline review comments; if the status says "approved" yet the bot left
   // change-requesting inline comments, surface that (do not silently call it clean).
-  const devBotStatus = (DEVOPS_CHECK && by[DEVOPS_CHECK]) ? by[DEVOPS_CHECK] : by["dark-factory/devops"];
+  // Only a result on the CURRENT head counts, as in merge.js: the App posts nothing when
+  // it times out, so an older commit's approval would otherwise be shown for this one.
+  const devAppCheck = DEVOPS_CHECK && by[DEVOPS_CHECK] && by[DEVOPS_CHECK].sha === headSha ? by[DEVOPS_CHECK] : null;
+  const devBotStatus = devAppCheck || by["dark-factory/devops"];
   const devInline = inlineCountBy(isDevBot);
   const devBlockedByStatus = devBotStatus && (devBotStatus.state === "failure" || /block|not (safe|ready)|changes? requested/i.test(devBotStatus.desc || ""));
   const devResolved = devBotStatus
@@ -197,7 +221,8 @@ async function main() {
       (by["dark-factory/implementation"] || {}).state,
       (HOLDOUT_BLOCKING && by["dark-factory/holdout"] && !/not applicable|n\/a/i.test(by["dark-factory/holdout"].desc || "")) ? by["dark-factory/holdout"].state : undefined,
       secResolved ? secResolved.state : undefined,
-      devResolved ? devResolved.state : undefined,
+      // Enabled but no result yet: the review is outstanding, not passed.
+      devResolved ? devResolved.state : (DEVOPS_CHECK ? "pending" : undefined),
     ].filter((v) => v !== undefined);
     if (vals.includes("failure") || vals.includes("error")) return "failure";
     if (vals.includes("pending")) return "pending";
@@ -271,18 +296,27 @@ async function main() {
         const flagged = [];
         if (secResolved && secResolved.state === "failure") flagged.push(`Security (${secResolved.desc})`);
         if (devResolved && devResolved.state === "failure") flagged.push(`DevOps (${devResolved.desc})`);
-        // When overall is green, note if the advisory holdout is red (it doesn't
-        // block the merge, but the wording shouldn't claim "no findings" if a row is ❌).
-        const holdoutRed = by["dark-factory/holdout"] && by["dark-factory/holdout"].state === "failure"
-          && !/not applicable|n\/a/i.test(by["dark-factory/holdout"].desc || "");
+        // Name only what reported on this PR. A gate that is off, or an agent that never
+        // answered, is listed as "no result" and never as cleared.
+        const holdout = by["dark-factory/holdout"];
+        const holdoutRan = holdout && !/not applicable|n\/a/i.test(holdout.desc || "");
+        const signals = [
+          ["Build", implState],
+          ...(holdoutRan ? [["Holdout", holdout.state]] : []),
+          ["Security Agent", secState],
+          ["DevOps Agent", devResolved ? devResolved.state : undefined],
+        ];
+        const named = (test) => signals.filter(([, s]) => test(s)).map(([name]) => name).join(", ");
+        const passed = named((s) => s === "success"), waiting = named((s) => s === "pending"), notRun = named((s) => !s);
+        const detail = `Passed: ${passed || "none"}.` + (waiting ? ` In progress: ${waiting}.` : "") + (notRun ? ` No result: ${notRun}.` : "");
+        const notes = (holdoutRan && holdout.state === "failure" ? " The holdout gate is below threshold but is ADVISORY (a train/test quality signal, not a merge gate) — review it before merging." : "") +
+          (devInline ? ` The DevOps Agent left ${devInline} inline comment(s) on this commit; the merge step refuses until they are addressed.` : "");
         const verdictLine =
           overall === "failure"
             ? `**Overall: ❌ Changes requested — do NOT merge.** ${flagged.length ? flagged.join(" and ") + " flagged issues" : "One or more checks failed"}. Address the agents' findings (see their inline review comments), push a fix, and the pipeline re-evaluates. This is NOT approved.`
             : overall === "pending"
-              ? "**Overall: ⏳ Security cleared; DevOps review still in progress** — final verdict pending the DevOps release-readiness review. Not yet approved."
-              : holdoutRed
-                ? "**Overall: ✅ Cleared to merge** — the AWS Security & DevOps agents found no blocking issues (build + both agents green). The holdout gate is below threshold but is ADVISORY (a train/test quality signal, not a merge gate) — review it before merging. Human approval still required."
-                : "**Overall: ✅ All checks green** — Build, Holdout, Security, and DevOps agents all cleared with no findings. Looks good to merge (human approval still required).";
+              ? `**Overall: ⏳ Waiting for results.** ${detail}${notes} Not yet approved.`
+              : `**Overall: ✅ No blocking results.** ${detail}${notes} Human approval still required.`;
         const reviewBody = [
           RVMARK,
           shaTag,

@@ -263,21 +263,37 @@ CLI 2.38.0 does not show the field. To list the association's webhooks, run
 
 ### 5c. Enable the DevOps Agent
 
+Set `enabled` and `gate` in both `devopsAgent` blocks of your example's local
+`values.yaml`. The gate and `status` steps read the top-level block. The merge step is in
+the shared subchart, so it reads only the block under `dark-factory-shared`. The same
+applies to `securityAgent.enabled` and `review.enabled`. The merge step requires an
+agent's result only when `review.enabled` and that agent's flag are both `true` there.
+
 ```yaml
+dark-factory-shared:
+  devopsAgent:
+    enabled: true
+    gate: check          # same value as below
 devopsAgent:
   enabled: true
   gate: check            # wait for the App's verdict on the PR head (default)
-  checkRunName: "aws-devops-agent/code-change-risk-analysis"
   waitSeconds: 900       # timeout in seconds (default)
 ```
 
 In `check` mode, `devops-gate` polls GitHub for a check run or commit status that
-matches the `devopsAgent.checkContext` regex. The default regex already matches the
-new status name. On timeout the script exits 0 and writes nothing to the PR.
-The shipped `checkRunName` is still `aws-devops-agent/release-readiness-review`.
-For reviews since 2026-11-17, set `checkRunName` as shown above at both the top level
-and under `dark-factory-shared` in your example's local `values.yaml`. With
-`devopsAgent.enabled: true` at both scopes, the `status` and merge steps use that exact name.
+matches the `devopsAgent.checkContext` regex. On timeout the script exits 0 and writes
+nothing to the PR.
+
+The `status` and merge steps look for the exact name in `devopsAgent.checkRunName`. The
+default is `aws-devops-agent/code-change-risk-analysis`, the name used since 2026-11-17.
+If your `values.yaml` still sets the earlier name,
+`aws-devops-agent/release-readiness-review`, remove that line. To use another name, set
+it in both blocks.
+
+In `check` mode the merge step refuses a PR when that check failed, is pending or is
+missing from the PR head. When it is missing, the log names the check it looked for. After
+the check passes, approve the PR again to retry the merge. In `label` mode the merge step
+reads the coder's `dark-factory/devops` status instead, and does not refuse if it is missing.
 
 The App posts inline findings and no summary comment. Its commit status fails only
 when the recommended action is BLOCK. If the review itself fails, times out or is
@@ -309,14 +325,17 @@ aws securityagent list-agent-spaces
 aws securityagent list-integrations
 ```
 
+Set `securityAgent.enabled: true` at the top level and under `dark-factory-shared`.
+
 The gate runs `security-wait.js`, which polls GitHub for the bot's verdict and calls
-no AWS API. If `securityAgent.pollTimeoutSeconds` expires (default 900), it writes
+no AWS API. If the bot reports problems without a count the script can read, the gate
+keeps waiting and never treats the review as clean. If `securityAgent.pollTimeoutSeconds` expires (default 900), it writes
 `dark-factory/security` as `pending` with “security: AWS Security Agent review still
 in progress (timed out waiting)” and exits 0.
 
 You do not need IAM roles, a diff bucket or a Secret with space IDs for this gate.
 It does not read `securityAgent.irsaRoleArn`. That value only annotates the workflow
-ServiceAccount when `securityAgent.enabled` is true. No template reads `securityAgent.serviceRoleArn`,
+ServiceAccount when `securityAgent.enabled` is true and the value is set. No template reads `securityAgent.serviceRoleArn`,
 `securityAgent.diffBucket`, `securityAgent.idcInstanceArn` or `securityAgent.secretName`.
 The chart ships `bootstrap-agentspace.sh` in a ConfigMap but never runs it.
 
@@ -354,8 +373,10 @@ status and `status` runs, it updates the PR body: DevOps shows *not run* and
 Security shows *pending*. With the other gates green, the overall result is *pending*
 and the pipeline posts no consolidated review. The workflow can still report `Failed`
 after the wait. If it does, inspect the failed node. On approval, the
-separate merge workflow refuses a pending `dark-factory/security` on the PR head.
-It skips any required status that is missing, so a missing DevOps status does not stop the merge.
+separate merge workflow refuses a pending `dark-factory/security` on the PR head. With
+the DevOps Agent on in `check` mode, it also refuses when the DevOps check is missing.
+With the Security Agent on, it refuses when `dark-factory/security` is missing. It does not
+require a result from an agent that is off, or from either when `review.enabled` is `false`.
 
 ### 5f. When a verdict blocks
 

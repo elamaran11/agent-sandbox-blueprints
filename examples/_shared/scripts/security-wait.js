@@ -37,19 +37,38 @@ function api(method, path, body) {
 const sleep = (s) => new Promise((r) => setTimeout(r, s * 1000));
 const isSecBot = (l) => /aws-security-agent/i.test(l || "") && /\[bot\]/i.test(l || "");
 
-// Classify the bot's review body + inline-comment count into a verdict.
-//   { done:true, findings:N, desc }  |  { done:false } (still reviewing / not posted)
-function classify(reviewBody, inlineCount, sawAck) {
-  const body = reviewBody || "";
-  const low = body.toLowerCase();
-  const m = low.match(/(\d+)\s+(?:medium|high|low|critical|informational)?[- ]?severity?\s*finding/) || low.match(/\b(\d+)\s+finding/);
-  const declared = m ? parseInt(m[1], 10) : null;
-  const saysClean = /no (issues identified|findings|security issues)|no issues were|looks good/i.test(body);
-  if (declared !== null) return { done: true, findings: declared, desc: declared > 0 ? `${declared} finding(s)` : "no findings" };
-  if (saysClean) return { done: true, findings: 0, desc: "no findings" };
-  if (reviewBody && inlineCount > 0) return { done: true, findings: inlineCount, desc: `${inlineCount} finding(s)` };
-  // A bot that ONLY posted "reviewing…"/ack with no verdict body yet → not done.
-  return { done: false };
+// How many problems an agent bot reported: its declared count, else its inline
+// comments, else "unclear" if it reports some without a readable count, else 0 if it
+// says it is clean, else null (no verdict in this text). A non-zero count of findings,
+// issues or vulnerabilities always outranks clean wording such as "looks good".
+// Per-severity counts are summed, so "0 high ... and 2 medium ..." is 2, not 0.
+// Keep this function identical in merge.js, security-wait.js and status.js: each
+// script is mounted on its own, so they cannot share a module.
+function countFindings(text, inline) {
+  const t = (text || "").toLowerCase().replace(/[*_`[\]]/g, "");
+  // The lookaheads skip coverage wording: "top 10 vulnerabilities", "8 issue types".
+  const noun = "(?:findings?|issues?|vulnerabilit(?:y|ies))\\b(?! (?:categor|class|type))";
+  const words = "[ \\t]+(?:(?!(?:no|zero|without|files?|lines?)\\b)[a-z-]+,?[ \\t]+){0,4}";
+  const severity = "(?:critical|high|medium|low|informational)";
+  const nums = (re) => [...t.matchAll(new RegExp(re, "gm"))].map((m) => parseInt(m[1], 10));
+  const totals = nums(`(?<!top )\\b(\\d+)\\+?${words}${noun}`);
+  const bySeverity = new RegExp(noun).test(t)
+    ? nums(`\\b(\\d+)[ \\t]+${severity}(?=-severity|[ \\t]*(?:$|[,;.:)|]|and\\b|or\\b|severity|${noun}))`) : [];
+  const declared = Math.max(0, ...totals, bySeverity.reduce((a, b) => a + b, 0));
+  if (declared > 0) return declared;
+  if (inline > 0) return inline;
+  const some = "(?:one|two|three|four|five|six|seven|eight|nine|ten|several|multiple|many|some|few|(?:found|identified|detected) an?)";
+  if (new RegExp(`\\b${some}${words}${noun}|\\b(?:${noun}|${severity})[ \\t]*[:=(][ \\t]*0*[1-9]`).test(t)) return "unclear";
+  const clean = /no (issues identified|findings(?! (were )?suppressed)|security issues)|no issues were|looks good|lgtm/.test(t);
+  return clean || totals.length || bySeverity.length ? 0 : null;
+}
+
+// Turn the bot's text + inline-comment count into a verdict.
+//   { done:true, findings:N, desc }  |  { done:false } (still reviewing / not posted / count unclear)
+function classify(text, inlineCount) {
+  const n = countFindings(text, inlineCount);
+  if (n === null || n === "unclear") return { done: false };
+  return { done: true, findings: n, desc: n > 0 ? `${n} finding(s)` : "no findings" };
 }
 
 async function postStatus(state, description) {
@@ -88,7 +107,7 @@ async function main() {
   // for the same commit was still posting). So we resolve ONLY on a terminal signal,
   // and only AFTER seeing this round's "reviewing…" ack (proves the bot started on THIS
   // commit). Findings count = the terminal review's declared number, else its inline count.
-  let sawAck = false, ackAt = 0;
+  let ackAt = 0;
   while (Date.now() < deadline) {
     const reviews = (await api("GET", `/repos/${REPO}/pulls/${pr}/reviews?per_page=100`).catch(() => [])) || [];
     const comments = (await api("GET", `/repos/${REPO}/pulls/${pr}/comments?per_page=100`).catch(() => [])) || [];
@@ -96,20 +115,21 @@ async function main() {
 
     // This round's "reviewing…" ack (issue comment tied to head by time).
     const ack = issueComments.filter((c) => isSecBot((c.user || {}).login) && /reviewing|will post/i.test(c.body || "") && forHead(c, "created_at")).slice(-1)[0];
-    if (ack) { sawAck = true; ackAt = Date.parse(ack.created_at) || 0; }
+    if (ack) ackAt = Date.parse(ack.created_at) || 0;
 
     // TERMINAL signals for THIS commit, posted AFTER this round's ack:
     //  (a) a formal review with a summary body (commit_id == head), or
     //  (b) an explicit clean issue-comment ("no issues identified").
     const afterAck = (ts) => !ackAt || (Date.parse(ts || 0) >= ackAt - 2000);
     const botReview = reviews.filter((r) => isSecBot((r.user || {}).login) && forHead(r, "submitted_at") && (r.body || "").trim() && afterAck(r.submitted_at)).slice(-1)[0];
-    const cleanComment = issueComments.some((c) => isSecBot((c.user || {}).login) && /no (issues identified|findings)/i.test(c.body || "") && forHead(c, "created_at") && afterAck(c.created_at));
-    // inline comments on THIS commit posted after the ack (only used to COUNT once terminal).
-    const inline = comments.filter((c) => isSecBot((c.user || {}).login) && forHead(c, "created_at") && afterAck(c.created_at)).length;
+    const cleanComment = issueComments.filter((c) => isSecBot((c.user || {}).login) && /no (issues identified|findings)/i.test(c.body || "") && forHead(c, "created_at") && afterAck(c.created_at)).slice(-1)[0];
+    // inline comments filed on THIS commit after the ack (only used to COUNT once terminal).
+    // original_commit_id: GitHub moves commit_id to the new head on a carried-forward comment.
+    const inline = comments.filter((c) => isSecBot((c.user || {}).login) && (c.original_commit_id || c.commit_id) === headSha && afterAck(c.created_at)).length;
 
     let verdict = { done: false };
-    if (botReview) verdict = classify(botReview.body, inline, sawAck);
-    else if (cleanComment) verdict = { done: true, findings: 0, desc: "no findings" };
+    if (botReview) verdict = classify(botReview.body, inline);
+    else if (cleanComment) verdict = classify(cleanComment.body, inline);
     // NOTE: we deliberately do NOT resolve on inline comments alone — wait for (a) or (b).
 
     if (verdict.done) {
