@@ -216,10 +216,16 @@ anything else.
 ## 5. Set up the review agents (step by step)
 
 Both reviewers run outside the sandbox through their GitHub Apps. Use a private repo
-for this setup. `review.enabled` (default `true`) adds both gate steps on all four
-substrates. They wait in parallel after the coder opens the PR, even when
-`devopsAgent.enabled` and `securityAgent.enabled` are `false`. To skip both waits, set
-`review.enabled: false`.
+for this setup. Each gate step runs only when `review.enabled` (default `true`) and that
+agent's own flag are both `true`: `devopsAgent.enabled` for `devops-gate`,
+`securityAgent.enabled` for `security-agent`. Both flags default to `false`. After you
+install an App, set its flag to `true`. To turn both gates off at once, set
+`review.enabled: false`. Enabled gates wait in parallel after the coder opens the PR.
+
+Set each of these three values the same at both scopes in your example's local
+`values.yaml`: at the top level, which the gates read, and under `dark-factory-shared`,
+which the merge step reads. If they differ, the merge step can ignore a missing review
+result, or refuse the merge over a review that never runs.
 
 | | Reviews | Gates via | Verdict appears as |
 |---|---|---|---|

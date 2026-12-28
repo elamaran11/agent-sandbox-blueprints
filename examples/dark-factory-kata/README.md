@@ -80,17 +80,19 @@ PR is what triggers merge and sandbox teardown.
 
 ## Wiring the AWS review agents (optional)
 
-`gates.securityAgent` and `gates.devopsAgent` are **off by default** because they are
+`securityAgent` and `devopsAgent` are **off by default** because they are
 external GitHub Apps tied to specific AWS accounts — most people cannot install them, and
 the blueprint should still work end to end.
 
 If you do have them:
 
 1. Install the App(s) on your target repository.
-2. Set the corresponding `gates.*.enabled: true` in `values.yaml`.
+2. Set `securityAgent.enabled: true` and/or `devopsAgent.enabled: true` in `values.yaml`,
+   with the same value at the top level and under `dark-factory-shared:`. The gates read
+   the first and the merge step reads the second.
 3. Re-run `task demo-kata`.
 
-The pipeline then waits for each App's verdict on the current commit and folds it into
+The pipeline then waits for each enabled App's verdict on the current commit and folds it into
 the consolidated status. Two things to know from experience: each new commit restarts
 those reviews (they take ~8–15 min), and their inline comments can carry forward onto
 later commits, so judge a PR by the **commit statuses on the current head**, not by

@@ -103,11 +103,13 @@ try the bare-metal fallback pool.
 ### Optional: the AWS review agents
 
 `securityAgent` and `devopsAgent` use external GitHub Apps tied to specific AWS
-accounts; both flags default to false. Set `review.enabled: false` at the top
-level of your example's gitignored `values.yaml` until the Apps are installed:
-the master review switch defaults to true, and leaving it on adds DAG tasks
-that wait for absent App verdicts. Apply the same override under
-`dark-factory-shared:` for shared values. Holdout can run without either App.
+accounts; both flags default to false, and a review gate is added only when its
+own flag is true. Leave each flag off until its App is installed, or the gate
+waits for a verdict that never comes. Then set `enabled: true` for that agent.
+`review.enabled: false` turns both gates off. Set each of these values the same at
+the top level of your example's gitignored `values.yaml` and under
+`dark-factory-shared:`, which the merge step reads. Holdout can run without
+either App.
 
 ## Cost
 

@@ -26,10 +26,11 @@ Role, and Lambda needs its MicroVM permissions.
 Create the GitHub token Secret and webhook as described in
 [`../_shared/SECRETS.md`](../_shared/SECRETS.md). Keep credentials out of git.
 The Sensor routes the `darkfactory-agentcore` issue label to this workflow.
-If the AWS review Apps are not installed, set `review.enabled: false` in the
-local, gitignored `values.yaml` at both scopes. Disabling only
-`devopsAgent.enabled` or `securityAgent.enabled` does not remove the review DAG
-steps.
+Each review gate runs only when `review.enabled` (default `true`) and that
+agent's `devopsAgent.enabled` or `securityAgent.enabled` (default `false`) are
+both true. Once an AWS review App is installed, set its flag to `true` in the
+local, gitignored `values.yaml`. Set all three values the same at both scopes: the
+merge step reads the ones under `dark-factory-shared:`.
 
 ## Run and inspect
 
